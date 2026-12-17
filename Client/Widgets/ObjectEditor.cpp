@@ -18,6 +18,22 @@
 #include <limits>
 #include <optional>
 
+// 座標を検証済みの CS ボリュームが一意なら、その適用済み情報を返す。
+std::optional<ObjectInfoExtractor::ObjectInfo> ObjectEditor::particleEstimateVolume() const
+{
+    std::optional<ObjectInfoExtractor::ObjectInfo> volume;
+    for( int row = 0; row < m_model->rowCount(); ++row )
+    {
+        const auto* item = m_model->item( row, 0 );
+        if( !item ) continue;
+        const auto info = item->data( Qt::UserRole ).value<ObjectInfoExtractor::ObjectInfo>();
+        if( info.format != ObjectInfoExtractor::ClientServerPointObject ) continue;
+        if( volume || !m_cs_volumes_with_bounds.contains( QString::fromStdString( info.uuid ) ) ) return {};
+        volume = info;
+    }
+    return volume;
+}
+
 QVariantList ObjectEditor::mcpObjects() const
 {
     Q_ASSERT( QThread::currentThread() == thread() );
@@ -306,6 +322,11 @@ void ObjectEditor::reset()
     m_pending_request_time_step = -1;
     ++m_request_serial; // Reject queued callbacks from the previous connection.
     invalidateDataRequests();
+    m_cs_volumes_with_bounds.clear();
+    m_cs_volume_replace_queued.clear();
+    m_cs_requested_volume.clear();
+    m_cs_request_serial = 0;
+    m_cs_received_serial = 0;
     m_is_waiting_local_request = false;
     m_is_waiting_server_request = false;
     emit dataRequestDiscarded();
@@ -455,6 +476,8 @@ void ObjectEditor::unpackServerData( const QByteArray& binary )
         }
     }
     if( m_model->rowCount() == 0 ) return;
+
+    const auto estimateVolume = m_pending_request_time_step >= 0 ? particleEstimateVolume() : std::nullopt;
 
     // 送信されてきたUUIDを記録する
     std::unordered_set<std::string> receivedUUIDs;
@@ -951,7 +974,25 @@ void ObjectEditor::unpackServerData( const QByteArray& binary )
         }
     }
 
-    if( m_pending_request_time_step >= 0 ) completeServerDataRequest( timeStep );
+    if( m_pending_request_time_step >= 0 )
+    {
+        if( estimateVolume && offset == static_cast<std::size_t>( binary.size() ) )
+        {
+            const auto volume = particleEstimateVolume();
+            if( volume && volume->uuid == estimateVolume->uuid )
+            {
+                m_cs_received_serial = m_request_serial;
+                if( volume->object && receivedUUIDs.count( volume->uuid ) && volume->currentImportedTimeStep == timeStep )
+                {
+                    // 取り消した要求がサーバ側で完了した可能性があれば、古い取り込み状態を基準にしない。
+                    const bool regenerated = m_cs_request_forces_replacement || ( m_cs_previous_data_known &&
+                        ( !estimateVolume->object || estimateVolume->currentImportedTimeStep != timeStep ) );
+                    emit particleHistogramDataReceived( m_request_serial, regenerated );
+                }
+            }
+        }
+        completeServerDataRequest( timeStep );
+    }
     else if( !receivedUUIDs.empty() ) dataRequestComplete( timeStep, true, false, true );
 }
 
@@ -1189,13 +1230,13 @@ void ObjectEditor::onReceiveSelectedFile( const QJsonObject& payload )
     objectInfo.extension             = payload[QString::fromUtf8( Protocol::Key::Extension )].toString().toUtf8();
     objectInfo.directory             = payload[QString::fromUtf8( Protocol::Key::Directory )].toString().toUtf8();
     objectInfo.format                = static_cast<ObjectInfoExtractor::Format>( payload[QString::fromUtf8( Protocol::Key::Format )].toInt() );
-    QJsonArray timeStepArray         = payload[QString::fromUtf8( Protocol::Key::TimeStep )].toArray();
+    const auto timeStepArray         = payload[QString::fromUtf8( Protocol::Key::TimeStep )].toArray();
     objectInfo.timeStep              = { timeStepArray[0].toInt(), timeStepArray[1].toInt() };
     objectInfo.tmpIsFocus            = payload[QString::fromUtf8( Protocol::Key::TmpIsFocus )].toBool();
     objectInfo.isFocus               = payload[QString::fromUtf8( Protocol::Key::IsFocus )].toBool();
-    auto minObjectCoordArray         = payload[QString::fromUtf8( Protocol::Key::MinObjectCoord )].toArray();
+    const auto minObjectCoordArray   = payload[QString::fromUtf8( Protocol::Key::MinObjectCoord )].toArray();
     objectInfo.minObjectCoord        = { minObjectCoordArray[0].toDouble(), minObjectCoordArray[1].toDouble(), minObjectCoordArray[2].toDouble() };
-    auto maxObjectCoordArray         = payload[QString::fromUtf8( Protocol::Key::MaxObjectCoord )].toArray();
+    const auto maxObjectCoordArray   = payload[QString::fromUtf8( Protocol::Key::MaxObjectCoord )].toArray();
     objectInfo.maxObjectCoord        = { maxObjectCoordArray[0].toDouble(), maxObjectCoordArray[1].toDouble(), maxObjectCoordArray[2].toDouble() };
     auto minExternalCoordArray       = payload[QString::fromUtf8( Protocol::Key::MinExternalCoord )].toArray();
     objectInfo.minExternalCoord      = { minExternalCoordArray[0].toDouble(), minExternalCoordArray[1].toDouble(), minExternalCoordArray[2].toDouble() };
@@ -1234,6 +1275,22 @@ void ObjectEditor::onReceiveSelectedFile( const QJsonObject& payload )
     objectInfo.tmpPolygonOpacity     = static_cast<float>( payload[QString::fromUtf8( Protocol::Key::TmpPolygonOpacity )].toDouble() );
     objectInfo.polygonOpacity        = static_cast<float>( payload[QString::fromUtf8( Protocol::Key::PolygonOpacity )].toDouble() );
 
+    // JSON の欠落が既定の座標 0 に変換されても、推定の対象にはしない。
+    if( objectInfo.format == ObjectInfoExtractor::ClientServerPointObject && !uuid.empty() )
+    {
+        const auto validCoords = []( const QJsonArray& coordinates ) {
+            return coordinates.size() == 3 &&
+                std::all_of( coordinates.begin(), coordinates.end(), []( const QJsonValue& value ) {
+                    return value.isDouble() && std::isfinite( value.toDouble() );
+                } );
+        };
+        const auto volumeId = QString::fromStdString( uuid );
+        m_cs_volumes_with_bounds.remove( volumeId );
+        if( timeStepArray.size() == 2 && timeStepArray[0].toInt( -1 ) >= 0 &&
+            timeStepArray[1].toInt( -1 ) >= objectInfo.timeStep.first &&
+            validCoords( minObjectCoordArray ) && validCoords( maxObjectCoordArray ) )
+            m_cs_volumes_with_bounds.insert( volumeId );
+    }
     addObjectInfoToModel( objectInfo, !fromMcp );
 
     // FIXME:ここで成分数のアップデートを行っていますが、適切な場所なのか不明です
@@ -1322,12 +1379,14 @@ bool ObjectEditor::requestGlyphSameTimeStepReplace()
 
 void ObjectEditor::onTransferFunctionUpdate()
 {
-    sendNeedSameTimeStepReplacePatches(
+    const bool sent = sendNeedSameTimeStepReplacePatches(
         []( ObjectInfoExtractor::Format format )
         {
             return ( format == ObjectInfoExtractor::Format::ClientServerPointObject ) ||
                    ( format == ObjectInfoExtractor::Format::InsituServerPointObject );
         } );
+    const auto volume = sent ? particleEstimateVolume() : std::nullopt;
+    if( volume ) m_cs_volume_replace_queued = QString::fromStdString( volume->uuid );
 }
 
 void ObjectEditor::onRequestDataAt( int requestTimeStep )
@@ -1931,6 +1990,17 @@ void ObjectEditor::requestServerDataAt( const int requestTimeStep )
              << "text connected =" << m_web_sockets->text()->isValid()
              << "binary connected =" << m_web_sockets->binary()->isValid();
     const auto sent = m_web_sockets->text()->sendTextMessage( QJsonDocument( request ).toJson( QJsonDocument::Compact ) );
+    if( sent > 0 && ( *m_viz_mode == Viz::Mode::LocalClientAndServer || *m_viz_mode == Viz::Mode::RemoteClientAndServer ) )
+    {
+        const auto volume = particleEstimateVolume();
+        const auto uuid = volume ? QString::fromStdString( volume->uuid ) : QString{};
+        m_cs_previous_data_known = uuid != m_cs_requested_volume || m_cs_request_serial == m_cs_received_serial;
+        m_cs_requested_volume = uuid;
+        m_cs_request_serial = m_request_serial;
+        m_cs_request_forces_replacement = !uuid.isEmpty() && m_cs_volume_replace_queued == uuid;
+        if( m_cs_request_forces_replacement ) m_cs_volume_replace_queued.clear();
+        emit particleHistogramRequested( m_request_serial, requestTimeStep, uuid, m_glyph_refresh_request_id );
+    }
     if( sent <= 0 && !m_glyph_refresh_request_id.isEmpty() )
         failGlyphRefresh( m_glyph_refresh_request_id, "data_request_discarded", "Could not send the Glyph refresh request." );
 }
@@ -2506,6 +2576,8 @@ bool ObjectEditor::removeObjectRow( const int row, const bool applyFocus, const 
     if( m_model->rowCount() > 1 && m_is_waiting_server_request && IsServerManagedObject( *m_viz_mode, info.format ) )
         ++m_data_generation;
     if( !m_model->removeRow( row ) ) return false;
+    m_cs_volumes_with_bounds.remove( uuid );
+    if( m_cs_volume_replace_queued == uuid ) m_cs_volume_replace_queued.clear();
     if( m_mcp_object_color_uuid == uuid )
         finishMCPObjectColor( { {}, "object_not_found", "The ObjectEditor object was removed." } );
     if( m_mcp_object_opacity_uuid == uuid )

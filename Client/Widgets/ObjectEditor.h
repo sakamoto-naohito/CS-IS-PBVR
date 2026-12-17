@@ -2,6 +2,7 @@
 #define OBJECTEDITOR_H
 
 #include <unordered_set>
+#include <optional>
 
 #include <QDockWidget>
 #include <QHash>
@@ -53,6 +54,10 @@ public:
     // Value-only snapshot of registered dataset metadata and live scene objects.
     // Must be called on the GUI thread; never imports data or changes state.
     QVariantList mcpObjects() const;
+    // 元の座標範囲を受信済みの、唯一の CS ボリュームを取得する。
+    std::optional<ObjectInfoExtractor::ObjectInfo> particleEstimateVolume() const;
+    // Particle Limit の Apply がサーバの確定応答を待っているかを返す。
+    bool isParticleLimitUpdatePending() const { return !m_mcp_particle_limit_request_id.isEmpty(); }
     enum class ObjectLoadResult
     {
         Registered,
@@ -97,6 +102,10 @@ signals:
     void updateTranslation();
     void shading( kvs::RendererBase* );
     void dataRequestCompleted( const int requestTimeStep );
+    // ヒストグラムの確認に必要な、送信済みの要求と対象ボリュームを通知する。
+    void particleHistogramRequested( quint64 serial, int timeStep, const QString& uuid, const QString& requestId );
+    // 対象ボリュームの実読込ステップを確認したことを通知する。
+    void particleHistogramDataReceived( quint64 serial, bool regenerated );
     void glyphRefreshFinished( const QString& requestId, int timeStep, const QString& code, const QString& message );
     void allDataRemoved();
     void dataRequestDiscarded(); // Finished without applying a current dataset.
@@ -145,6 +154,13 @@ private:
 
     QStandardItemModel *m_model     = nullptr;
     QHash<int, int> m_registered_time_steps; // copied at scene registration/replacement
+    QSet<QString> m_cs_volumes_with_bounds;
+    QString m_cs_volume_replace_queued;
+    QString m_cs_requested_volume;
+    quint64 m_cs_request_serial = 0;
+    quint64 m_cs_received_serial = 0;
+    bool m_cs_previous_data_known = false;
+    bool m_cs_request_forces_replacement = false;
 
     QList<QWidget*> m_group_common_object_widgets;              // 全オブジェクト共通で表示させるウィジェット群
     QList<QWidget*> m_group_common_server_point_object_widgets; // サーバポイントオブジェクト(ClientServer/In-Situ)で表示させるウィジェット群

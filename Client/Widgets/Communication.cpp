@@ -333,6 +333,7 @@ void Communication::webSocketDisconnected()
         if ( m_netcdf_auxiliary_dialog ) m_netcdf_auxiliary_dialog->close();
         m_pending_initialize = QJsonObject{};
         m_initialized = false;
+        m_particle_histogram_source_known = false;
         m_supports_glyph_refresh = false;
         m_initialization_settings.clear();
         finishMCPInitialization( {}, "server_disconnected", "The server disconnected during initialization." );
@@ -382,6 +383,8 @@ void Communication::receiveJoin( const QJsonObject& payload )
     const int userID = payload.value( QString::fromUtf8( Protocol::Key::UserID ) ).toInt(); // NOTE:入室者のUserID
 
     m_logged_in_user_ids.insert( userID );
+    // 他クライアントの配信が混ざった場合、退出後も同じ接続では帰属を確定できない。
+    if( userID != m_user_id ) m_particle_histogram_source_known = false;
     appendChatLog( QString( "--- User[%1] Join" ).arg( userID ) );
 }
 
@@ -421,6 +424,7 @@ void Communication::receiveID( const QJsonObject& payload )
         }
     }
     m_logged_in_user_ids.insert( userID );
+    m_particle_histogram_source_known = loggedIn.isArray() && m_logged_in_user_ids.size() == 1;
     const auto operatorKey = QString::fromUtf8( Protocol::Key::OperatorID );
     if( payload.contains( operatorKey ) ) m_operator_id = payload.value( operatorKey ).toInt( -1 );
     if( m_operator_id >= 0 )
@@ -1572,6 +1576,7 @@ void Communication::onTextWebSocketMessageReceived( const QString& receivedMessa
             const QJsonObject transferFunctionParameter = obj.value( kTransferFunctionParameter ).toObject();
             emit receiveTransferFunctionParameter( transferFunctionParameter );
         }
+        emit receiveInitialParticleHistograms( obj.value( kTransferFunctionParameter ).toObject() );
         if( obj.contains( kRepeatLevel ) && obj.value( kRepeatLevel ).isDouble() )
         {
             QJsonObject repetitionLevelParameter;
@@ -1594,6 +1599,7 @@ void Communication::onTextWebSocketMessageReceived( const QString& receivedMessa
         const QString kPlotOverTimeParameter     = QString::fromUtf8( Protocol::Key::PlotOverTimeParameter );
         const QString kTransferFunctionParameter = QString::fromUtf8( Protocol::Key::TransferFunctionParameter );
         const QString kEnsembleTransferFunctionParameter = QString::fromUtf8( Protocol::Key::EnsembleTransferFunctionParameter );
+        emit receiveParticleHistogramReply( obj.value( kTransferFunctionParameter ).toObject() );
         if( obj.contains( kPlotOverLineParameter ) && obj.value( kPlotOverLineParameter ).isObject() )
         {
             const QJsonObject plotOverLineParameter = obj.value( kPlotOverLineParameter ).toObject();

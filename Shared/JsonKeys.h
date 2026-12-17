@@ -345,6 +345,7 @@ inline constexpr std::string_view StepNumber                = "StepNumber";
 inline constexpr std::string_view NextTimeStep              = "NextTimeStep";
 inline constexpr std::string_view MinLimit                  = "MinLimit";
 inline constexpr std::string_view MaxLimit                  = "MaxLimit";
+inline constexpr std::string_view McpEstimatedParticleNumber = "estimated_particle_number";
 }
 
 namespace Events
@@ -401,6 +402,7 @@ inline constexpr std::string_view McpSetObjectOpacity            = "SetObjectOpa
 inline constexpr std::string_view McpSetObjectCoordinate         = "SetObjectCoordinate";
 inline constexpr std::string_view McpSetObjectExport             = "SetObjectExport";
 inline constexpr std::string_view McpSetParticleLimit            = "SetParticleLimit";
+inline constexpr std::string_view McpGetEstimatedParticleNumber  = "GetEstimatedParticleNumber";
 inline constexpr std::string_view Join                          = "Join";
 inline constexpr std::string_view Left                          = "Left";
 inline constexpr std::string_view ID                            = "ID";

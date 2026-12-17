@@ -5,6 +5,8 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QVector>
+#include <deque>
+#include <optional>
 #include <vector>
 
 #include "WebSocketPair.h"
@@ -80,6 +82,21 @@ public:
     // データの成分数を返す。まだ届いていない場合は 0 以下を返す。
     int numberOfVariables() const;
 
+    // 初回導通の集計を、登録されたボリュームと開始ステップに紐付ける。
+    void setInitialParticleHistograms( const QString& uuid, int timeStep, const QJsonObject& payload );
+    // 送信時の変数式を記録する。
+    void recordParticleHistogramRequest( quint64 serial, int timeStep, const QString& uuid, const QString& requestId );
+    // ID 付きの拒否応答があれば、ヒストグラムが送られない要求を待ち行列から除く。
+    void rejectParticleHistogramRequest( const QString& requestId );
+    // ヒストグラムの応答を要求の順序で受け付ける。
+    void recordParticleHistogramReply( const QJsonObject& payload );
+    // 既存のバイナリ取り込みで実読込ステップを確認できた要求を記録する。
+    void confirmParticleHistogramData( quint64 serial, bool regenerated );
+    // 適用済み設定と検証済みのヒストグラムから粒子数を返す。推定できなければ error に理由を返す。
+    std::optional<qint64> estimateParticleNumber( const QString& uuid, int timeStep,
+                                                 const kvs::Vec3& minCoords, const kvs::Vec3& maxCoords,
+                                                 int particleLimit, QString& error ) const;
+
 signals:
     void transferFunctionUpdate();
     void updateLastSentTransferFunction( TransferFunction* lastSentTransferFunction );
@@ -114,6 +131,42 @@ private:
     TransferFunction m_legend_transfer_function;
     bool m_has_legend_transfer_function = false;
     int m_number_of_variables = 0; // データの成分数。サーバから届くまでは 0
+
+    struct ParticleHistogram
+    {
+        std::string variable;
+        TransferFunction::RangeMode mode = TransferFunction::Unknown;
+        std::pair<double, double> binRange;
+        std::vector<int> counts;
+    };
+    struct ParticleHistograms
+    {
+        QString uuid;
+        int timeStep = -1;
+        quint64 serial = 0;
+        std::vector<ParticleHistogram> functions;
+    };
+    struct ParticleHistogramRequest
+    {
+        QString uuid;
+        QString requestId;
+        int timeStep;
+        quint64 serial;
+        std::vector<std::string> variables;
+    };
+    bool m_particle_estimate_settings_available = false;
+    std::deque<ParticleHistogramRequest> m_particle_histogram_requests;
+    ParticleHistograms m_particle_histograms;
+    ParticleHistograms m_particle_histogram_reply;
+    quint64 m_particle_histogram_requested = 0;
+    quint64 m_particle_histogram_received = 0;
+    bool m_particle_histogram_regenerated = false;
+
+    // ヒストグラムとビン値域を応答から読み取る。ヒストグラムが欠落または不正な場合は、その関数のヒストグラムを空とする。
+    static std::vector<ParticleHistogram> readParticleHistograms(
+        const QJsonObject& payload, const std::vector<std::string>& variables );
+    // テキストとバイナリの両方が揃ったときだけ集計を確定する。
+    void confirmParticleHistograms();
 
     void updateUIFromUserInput( UpdateTarget target );
     void updateUIFromServer( UpdateTarget target );

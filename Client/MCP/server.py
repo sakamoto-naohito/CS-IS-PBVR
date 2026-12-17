@@ -22,6 +22,7 @@ from tools import (
     repetition_level_control,
     shading_control,
     time_step_control_tool_bar,
+    total_particles_tool_bar,
     transfer_function_editor,
     volume_transform,
 )
@@ -72,6 +73,7 @@ play_back_control_tool_bar.register_tools(mcp, transport)
 plot_over_line_editor.register_tools(mcp, transport)
 plot_over_time_editor.register_tools(mcp, transport)
 time_step_control_tool_bar.register_tools(mcp, transport)
+total_particles_tool_bar.register_tools(mcp, transport)
 object_editor.register_tools(mcp, transport)
 transfer_function_editor.register_tools(mcp, transport)
 

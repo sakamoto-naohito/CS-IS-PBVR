@@ -43,6 +43,8 @@ public:
 
     // CS の Glyph 更新に要求 ID 付き応答が利用できるかを返す。
     bool supportsGlyphRefresh() const { return m_supports_glyph_refresh; }
+    // 初回導通と同じソケットで、他クライアントの要求が混在しないと確認できるかを返す。
+    bool canAttributeParticleHistograms() const { return m_initialized && m_particle_histogram_source_known; }
     explicit Communication( kvs::qt::jaea::Screen* screen, WebSocketPair* webSockets, Viz::Mode* vizMode, QWidget *parent = nullptr );
     ~Communication();
 
@@ -85,6 +87,10 @@ signals:
     void receivePlotOverLineParameter    ( const QJsonObject& payload, bool isInitialization );
     void receivePlotOverTimeParameter    ( const QJsonObject& payload );
     void receiveTransferFunctionParameter( const QJsonObject& payload );
+    // 初回導通で集計したヒストグラムと設定を通知する。
+    void receiveInitialParticleHistograms( const QJsonObject& payload );
+    // 時系列要求のヒストグラムを通知する。ヒストグラムが欠落した応答も通知する。
+    void receiveParticleHistogramReply( const QJsonObject& payload );
     void receiveEnsembleStatisticsParameter( const QJsonObject& payload );
     void receiveRepetitionLevelParameter ( const QJsonObject& payload );
 
@@ -146,6 +152,7 @@ private:
     QJsonObject m_mcp_communication_request;
     QTimer m_mcp_communication_timer;
     bool m_initialized = false;
+    bool m_particle_histogram_source_known = false;
     bool m_supports_glyph_refresh = false;
     NetcdfAuxiliaryFileDialog* m_netcdf_auxiliary_dialog = nullptr;
 

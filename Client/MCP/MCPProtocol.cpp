@@ -26,6 +26,7 @@ QJsonObject MCPProtocol::parse( const QByteArray& line, QString& code, QString& 
              command.toString() == QString::fromUtf8( Protocol::Events::McpGetChatLog ) ||
              command.toString() == QString::fromUtf8( Protocol::Events::McpAddShareView ) ||
              command.toString() == QString::fromUtf8( Protocol::Events::McpGetShareList ) ||
+             command.toString() == QString::fromUtf8( Protocol::Events::McpGetEstimatedParticleNumber ) ||
              command.toString() == QString::fromUtf8( Protocol::Events::McpDisconnect ) )
     {
         const auto arguments = request.value( QString::fromUtf8( Protocol::Key::McpArguments ) );

@@ -41,3 +41,36 @@
 #             raise RuntimeError(f"{error['code']}: {error['message']}")
 #
 #         return SetExampleValueResult(example_value=response["result"].get("ExampleValue"))
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+
+from transport import FileTransport
+
+
+class EstimatedParticleNumberResult(BaseModel):
+    """CS の推定粒子数を符号付き64ビットの範囲で返す。"""
+
+    estimated_particle_number: int = Field(strict=True, ge=0, le=2**63 - 1)
+
+
+def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
+    """推定粒子数の取得ツールを登録する。"""
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def get_estimated_particle_number() -> EstimatedParticleNumberResult:
+        """CS専用。現在のステップの粒子数を、適用済み設定とヒストグラムから概算する。
+
+        不透明度マップや Particle Limit を変更して Apply した後に使う。
+        既定の目安は100万粒子程度。1000万粒子程度では処理が重くなり、
+        1億粒子程度ではサーバまたはクライアントがクラッシュし得る。
+        異なる変数式の分布の独立性を仮定するため、誤差が大きくなることがある。
+        Particle Limit を超える推定も返す。Repetition Level を変更しても推定値は変化しない。
+        要求に対応する成功応答を待って粒子数を返す。読み取り専用。
+        """
+        response = await transport.request("GetEstimatedParticleNumber")
+        if not response["ok"]:
+            error = response["error"]
+            raise RuntimeError(f"{error['code']}: {error['message']}")
+        return EstimatedParticleNumberResult.model_validate(response["result"])

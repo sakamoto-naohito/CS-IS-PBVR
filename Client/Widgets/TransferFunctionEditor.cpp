@@ -7,11 +7,18 @@
 #include <QtGlobal>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QThread>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
+#include <numeric>
+#include <random>
+#include "../../Server/FunctionParser/ExpressionConverter.h"
+#include "../../Server/FunctionParser/ReversePolishNotation.h"
 #include "../../Shared/TransferFunctionFile.h"
 
 TransferFunctionEditor::TransferFunctionEditor( WebSocketPair* websockets, QWidget *parent )
@@ -73,6 +80,307 @@ void TransferFunctionEditor::reset()
     ui->colorSynthesizerLineEdit  ->clear();
     ui->opacitySynthesizerLineEdit->clear();
     m_has_legend_transfer_function = false;
+    m_particle_estimate_settings_available = false;
+    m_particle_histogram_requests.clear();
+    m_particle_histograms = {};
+    m_particle_histogram_reply = {};
+    m_particle_histogram_requested = 0;
+    m_particle_histogram_received = 0;
+}
+
+// 初回導通のヒストグラムを開始ステップの集計として登録する。
+void TransferFunctionEditor::setInitialParticleHistograms(
+    const QString& uuid, int timeStep, const QJsonObject& payload )
+{
+    const auto synthesis = payload.value( QString::fromUtf8( Protocol::Key::OpacitySynthesizer ) );
+    m_particle_estimate_settings_available = !uuid.isEmpty() && m_has_last_sent && synthesis.isString() &&
+        payload.value( QString::fromUtf8( Protocol::Key::Data ) ).isArray();
+    m_particle_histograms = { uuid, timeStep, 0, readParticleHistograms( payload, {} ) };
+}
+
+// CS サーバへ送った要求と、その時点で適用済みの変数式を保持する。
+void TransferFunctionEditor::recordParticleHistogramRequest(
+    quint64 serial, int timeStep, const QString& uuid, const QString& requestId )
+{
+    if( !m_particle_estimate_settings_available ) return;
+    ParticleHistogramRequest request{ uuid, requestId, timeStep, serial, {} };
+    for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
+        request.variables.push_back( m_last_sent_tf.at( i ).opacity.variable );
+    m_particle_histogram_requests.push_back( std::move( request ) );
+    m_particle_histogram_requested = serial;
+}
+
+// ID 付きの拒否応答にはヒストグラムが付かないため、対応する待機だけを取り除く。
+void TransferFunctionEditor::rejectParticleHistogramRequest( const QString& requestId )
+{
+    if( requestId.isEmpty() ) return;
+    const auto request = std::find_if( m_particle_histogram_requests.begin(), m_particle_histogram_requests.end(),
+        [&]( const ParticleHistogramRequest& pending ) { return pending.requestId == requestId; } );
+    if( request != m_particle_histogram_requests.end() ) m_particle_histogram_requests.erase( request );
+}
+
+// 順序が保証される同じテキストソケット上のヒストグラムの応答を、最古の未受信要求に紐付ける。
+void TransferFunctionEditor::recordParticleHistogramReply( const QJsonObject& payload )
+{
+    if( m_particle_histogram_requests.empty() ) return;
+    auto request = std::move( m_particle_histogram_requests.front() );
+    m_particle_histogram_requests.pop_front();
+    m_particle_histogram_reply = { request.uuid, request.timeStep, request.serial,
+                                   readParticleHistograms( payload, request.variables ) };
+    confirmParticleHistograms();
+}
+
+// 対象ボリュームとステップが一致したバイナリ取り込みを記録する。
+void TransferFunctionEditor::confirmParticleHistogramData( quint64 serial, bool regenerated )
+{
+    m_particle_histogram_received = serial;
+    m_particle_histogram_regenerated = regenerated;
+    confirmParticleHistograms();
+}
+
+// キャッシュ済み粒子の応答では、すでに確定した集計条件を保持する。
+void TransferFunctionEditor::confirmParticleHistograms()
+{
+    if( m_particle_histogram_regenerated && m_particle_histogram_received != 0 &&
+        m_particle_histogram_received == m_particle_histogram_reply.serial )
+        m_particle_histograms = m_particle_histogram_reply;
+}
+
+// 不透明度関数ごとに、集計時の変数式、値域モード、ビン値域、ヒストグラムを読み取る。
+std::vector<TransferFunctionEditor::ParticleHistogram> TransferFunctionEditor::readParticleHistograms(
+    const QJsonObject& payload, const std::vector<std::string>& variables )
+{
+    const auto data = payload.value( QString::fromUtf8( Protocol::Key::Data ) ).toArray();
+    std::vector<ParticleHistogram> histograms( data.size() );
+    const double invalid = std::numeric_limits<double>::quiet_NaN();
+    for( qsizetype i = 0; i < data.size(); ++i )
+    {
+        const auto item = data.at( i ).toObject();
+        auto& histogram = histograms[i];
+        histogram.variable = variables.empty() ?
+            item.value( QString::fromUtf8( Protocol::Key::OpacityVariable ) ).toString().toStdString() :
+            ( static_cast<std::size_t>( i ) < variables.size() ? variables[i] : std::string{} );
+        histogram.mode = static_cast<TransferFunction::RangeMode>(
+            item.value( QString::fromUtf8( Protocol::Key::OpacityRangeMode ) ).toInt() );
+        const bool userRange = histogram.mode == TransferFunction::UserRange;
+        histogram.binRange = {
+            item.value( QString::fromUtf8( userRange ? Protocol::Key::OpacityUserRangeMin :
+                                                     Protocol::Key::OpacityServerRangeMin ) ).toDouble( invalid ),
+            item.value( QString::fromUtf8( userRange ? Protocol::Key::OpacityUserRangeMax :
+                                                     Protocol::Key::OpacityServerRangeMax ) ).toDouble( invalid )
+        };
+        const auto counts = item.value( QString::fromUtf8( Protocol::Key::OpacityHistogram ) ).toArray();
+        if( counts.size() != TransferFunctionFile::Resolution ) continue;
+        for( const auto count : counts )
+            histogram.counts.push_back( count.toInt( -1 ) );
+    }
+    return histograms;
+}
+
+// 適用済みの不透明度を合成し、CS 生成時の密度を近似して粒子数を返す。
+std::optional<qint64> TransferFunctionEditor::estimateParticleNumber(
+    const QString& uuid, int timeStep, const kvs::Vec3& minCoords, const kvs::Vec3& maxCoords,
+    int particleLimit, QString& error ) const
+{
+    const auto fail = [&error]( const char* message ) -> std::optional<qint64> {
+        error = QString::fromLatin1( message );
+        return {};
+    };
+    if( !m_particle_estimate_settings_available )
+        return fail( "The applied transfer function is unavailable." );
+    if( m_particle_histogram_requested != m_particle_histogram_received ||
+        m_particle_histogram_requested != m_particle_histogram_reply.serial ||
+        m_particle_histograms.uuid != uuid || m_particle_histograms.timeStep != timeStep )
+        return fail( "The opacity histograms could not be confirmed for the current volume and time step." );
+
+    double volume = 1.0;
+    double maxExtent = 0.0;
+    for( int axis = 0; axis < 3; ++axis )
+    {
+        const double extent = double( maxCoords[axis] ) - minCoords[axis];
+        if( !std::isfinite( extent ) || extent <= 0.0 )
+            return fail( "The original volume bounds do not define a finite positive volume." );
+        volume *= extent;
+        maxExtent = std::max( maxExtent, extent );
+    }
+    if( particleLimit <= 0 ) return fail( "The applied particle limit is unavailable." );
+
+    // 固定の視野角 45 度、中心までの距離 12、正規化倍率 6 / maxExtent、ビューポート幅 620。
+    const double pixelLength = 2.0 * 12.0 * std::tan( std::acos( -1.0 ) / 8.0 ) * ( maxExtent / 6.0 ) / 620.0;
+    const double samplingStep = 0.1 * maxExtent; // CS の ExtraOpacityFactor は 1。
+    const double referenceOpacity = -std::log1p( -0.98 );
+    const double baseline = referenceOpacity * volume / ( pixelLength * pixelLength * samplingStep );
+    if( !std::isfinite( baseline ) || baseline <= 0.0 )
+        return fail( "The reference particle count is outside the supported range." );
+    const double subpixelLevel = std::round( std::clamp( std::sqrt( particleLimit / baseline ), 1.0, 12.0 ) );
+    const double subpixelLength = pixelLength / subpixelLevel;
+    const double inverseSampleVolume = 1.0 / ( subpixelLength * subpixelLength * samplingStep );
+    const double saturationOpacity = -std::expm1( -samplingStep / subpixelLength );
+    if( !std::isfinite( inverseSampleVolume ) )
+        return fail( "The particle density is outside the supported range." );
+
+    // クライアントの構文検査を通してから、CS 生成と同じ演算子・関数で合成する。
+    auto expression = QString::fromStdString( m_last_sent_tf.opacitySynthesizer() );
+    expression.remove( QLatin1Char( ' ' ) );
+    const QRegularExpression opacityName( QStringLiteral( R"(\b[Oa]([1-9][0-9]*)\b)" ) );
+    const QRegularExpression scalarName( QStringLiteral( R"(\b(?:q[0-9]+|[xyzXYZ])\b)" ) );
+    if( expression.contains( scalarName ) ||
+        VariableEditor::checkExpression( QString( expression ).replace( opacityName, QStringLiteral( "q\\1" ) ),
+                                         static_cast<int>( m_last_sent_tf.count() ) ) != VariableEditor::ExpressionError::NoError )
+        return fail( "The opacity synthesis expression is invalid." );
+
+    FuncParser::ExpressionTokenizer tokenizer;
+    tokenizer.tokenizeString( expression.replace( QLatin1Char( 'O' ), QLatin1Char( 'a' ) ).toStdString() );
+    FuncParser::ExpressionConverter tokens;
+    tokens.convertExpToken( tokenizer.m_exp_token );
+    if( tokens.token_array.empty() || tokens.token_array.size() > 128 || tokens.token_array.back() != END )
+        return fail( "The opacity synthesis expression could not be evaluated." );
+
+    std::vector<bool> referenced( m_last_sent_tf.count(), false );
+    int depth = 0;
+    for( std::size_t token = 0; token + 1 < tokens.token_array.size(); ++token )
+    {
+        const int operation = tokens.token_array[token];
+        if( operation == VARIABLE )
+        {
+            const auto index = static_cast<std::size_t>( tokens.var_array[token] - A1 );
+            if( index >= referenced.size() ) return fail( "The opacity synthesis references an unknown function." );
+            referenced[index] = true;
+        }
+        if( operation == VALUE || operation == VARIABLE ) ++depth;
+        else if( ( operation >= PLUS && operation <= POW ) || ( operation >= SIGMOID && operation <= MAX ) )
+        {
+            if( depth < 2 ) return fail( "The opacity synthesis expression could not be evaluated." );
+            --depth;
+        }
+        else if( operation != COMMA && ( operation < MINUSF || operation > RECTFUNC || depth < 1 ) )
+            return fail( "The opacity synthesis expression could not be evaluated." );
+    }
+    if( depth != 1 )
+        return fail( "The opacity synthesis expression could not be evaluated." );
+    std::array<float, NUMVAR> values{};
+    FuncParser::ReversePolishNotation synthesis;
+    synthesis.setExpToken( tokens.token_array.data() );
+    synthesis.setVariableName( tokens.var_array.data() );
+    synthesis.setNumber( tokens.value_array.data() );
+    synthesis.setVariableValue( values.data() );
+
+    const auto& histograms = m_particle_histograms.functions;
+    struct ScalarGroup
+    {
+        const ParticleHistogram* distribution;
+        double total;
+    };
+    std::vector<ScalarGroup> groups;
+    std::vector<std::size_t> groupByFunction( m_last_sent_tf.count() );
+    std::vector<std::vector<float>> opacityByBin( m_last_sent_tf.count() );
+    for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
+    {
+        if( !referenced[i] ) continue;
+        const auto& applied = m_last_sent_tf.at( i ).opacity;
+        if( i >= histograms.size() || histograms[i].counts.empty() )
+            return fail( "A referenced opacity function has no valid histogram." );
+        const auto& histogram = histograms[i];
+        const bool userRange = applied.rangeMode == TransferFunction::UserRange;
+        const std::pair<double, double> mapRange = userRange ? std::make_pair(
+            double( static_cast<float>( applied.userDefinedMinMax.first ) ),
+            double( static_cast<float>( applied.userDefinedMinMax.second ) ) ) : histogram.binRange;
+        if( histogram.variable.empty() || applied.variable != histogram.variable || applied.rangeMode != histogram.mode ||
+            ( !userRange && histogram.mode != TransferFunction::ServerSide ) ||
+            ( userRange && mapRange != histogram.binRange ) )
+            return fail( "A referenced opacity function has different histogram settings." );
+
+        const auto [binMin, binMax] = histogram.binRange;
+        if( !std::isfinite( binMin ) || !std::isfinite( binMax ) || binMax < binMin ||
+            std::any_of( histogram.counts.begin(), histogram.counts.end(), []( int count ) { return count < 0; } ) )
+            return fail( "A referenced opacity histogram contains an invalid range or count." );
+        const double total = std::accumulate( histogram.counts.begin(), histogram.counts.end(), 0.0 );
+        if( total == 0.0 ) return fail( "A referenced opacity histogram has zero total frequency." );
+        if( applied.map.empty() ||
+            !std::all_of( applied.map.begin(), applied.map.end(), []( float value ) { return std::isfinite( value ); } ) )
+            return fail( "A referenced opacity map is unavailable or invalid." );
+
+        // 同じ変数式には先頭の参照関数の分布を使い、各マップを同じスカラー値で引く。
+        const auto shared = std::find_if( groups.begin(), groups.end(), [&]( const ScalarGroup& group ) {
+            return group.distribution->variable == histogram.variable;
+        } );
+        groupByFunction[i] = static_cast<std::size_t>( shared - groups.begin() );
+        if( shared == groups.end() ) groups.push_back( { &histogram, total } );
+        const auto& distribution = *groups[groupByFunction[i]].distribution;
+        const auto [distributionMin, distributionMax] = distribution.binRange;
+        const auto [mapMin, mapMax] = mapRange;
+        const auto binCount = distribution.counts.size();
+        const auto last = applied.map.size() - 1;
+        for( std::size_t bin = 0; bin < binCount; ++bin )
+        {
+            // サーバはビン数 B で階級を分け、上端の階級 B を最終ビンに含める。
+            // ヒストグラムの各ビンの中点を代表値とし、マップの値域外では端点の不透明度を使う。
+            const double scalar = distributionMin + ( distributionMax - distributionMin ) * ( bin + 0.5 ) / binCount;
+            double opacity = applied.map.front();
+            if( scalar > mapMin )
+            {
+                const double index = scalar >= mapMax ? double( last ) :
+                    ( scalar - mapMin ) / ( mapMax - mapMin ) * last;
+                const auto left = static_cast<std::size_t>( index );
+                const auto right = std::min( left + 1, last );
+                opacity = applied.map[left] + ( double( applied.map[right] ) - applied.map[left] ) * ( index - left );
+            }
+            opacityByBin[i].push_back( static_cast<float>( opacity ) );
+        }
+    }
+
+    double meanDensity = 0.0;
+    std::vector<std::size_t> bins( groups.size() );
+    const auto accumulateDensity = [&]( double weight ) {
+        for( std::size_t i = 0; i < referenced.size(); ++i )
+        {
+            if( referenced[i] ) values[A1 + i] = opacityByBin[i][bins[groupByFunction[i]]];
+        }
+        const float evaluated = synthesis.eval();
+        if( !std::isfinite( evaluated ) ) return false;
+        const double opacity = std::clamp( double( evaluated ), 0.0, 1.0 );
+        const double densityFactor = opacity < saturationOpacity ? -std::log1p( -opacity ) : referenceOpacity;
+        meanDensity += weight * densityFactor * inverseSampleVolume;
+        return true;
+    };
+
+    // 変数式が二つまでは全組み合わせを積分し、三つ以上は固定シードで標本を取る。
+    if( groups.size() <= 2 )
+    {
+        const auto integrate = [&]( const auto& self, std::size_t index, double weight ) -> bool {
+            if( index == groups.size() ) return accumulateDensity( weight );
+            const auto& group = groups[index];
+            const auto& counts = group.distribution->counts;
+            for( std::size_t bin = 0; bin < counts.size(); ++bin )
+            {
+                if( counts[bin] == 0 ) continue;
+                bins[index] = bin;
+                if( !self( self, index + 1, weight * counts[bin] / group.total ) ) return false;
+            }
+            return true;
+        };
+        if( !integrate( integrate, 0, 1.0 ) )
+            return fail( "The opacity synthesis produced a non-finite value." );
+    }
+    else
+    {
+        std::vector<std::discrete_distribution<std::size_t>> distributions;
+        for( const auto& group : groups )
+            distributions.emplace_back( group.distribution->counts.begin(), group.distribution->counts.end() );
+        std::mt19937 engine( 0 );
+        constexpr int sampleCount = 100000;
+        for( int sample = 0; sample < sampleCount; ++sample )
+        {
+            for( std::size_t i = 0; i < distributions.size(); ++i ) bins[i] = distributions[i]( engine );
+            if( !accumulateDensity( 1.0 / sampleCount ) )
+                return fail( "The opacity synthesis produced a non-finite value." );
+        }
+    }
+
+    const double estimated = std::round( meanDensity * volume );
+    if( !std::isfinite( estimated ) || estimated < 0.0 || estimated >= 0x1p63 )
+        return fail( "The estimated particle count is outside the signed 64-bit range." );
+    return static_cast<qint64>( estimated );
 }
 
 // 編集中の伝達関数の数を返す。
@@ -1378,8 +1686,9 @@ void TransferFunctionEditor::onApply()
 
     transferFunctionParameter[QString::fromUtf8( Protocol::Key::Data )] = patches;
 
-    m_web_sockets->text()->sendTextMessage(
+    const auto sent = m_web_sockets->text()->sendTextMessage(
         QJsonDocument( transferFunctionParameter ).toJson( QJsonDocument::Compact ) );
+    if( sent <= 0 ) m_particle_estimate_settings_available = false;
 
     // NOTE:最終送信内容の更新
     m_last_sent_tf  = *m_transfer_function;

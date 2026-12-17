@@ -27,7 +27,10 @@ HEADERS += \
 #=============================================================================
 SOURCES += \
     Function.cpp \
-    FunctionParser.cpp
+    FunctionParser.cpp \
+    ../../Server/FunctionParser/ExpressionTokenizer.cpp \
+    ../../Server/FunctionParser/ExpressionConverter.cpp \
+    ../../Server/FunctionParser/ReversePolishNotation.cpp
 
 #=============================================================================
 #  Resource.

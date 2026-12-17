@@ -517,6 +517,7 @@ const QHash<QString, MainWindow::MCPCommandHandler>& MainWindow::mcpCommandHandl
         { QString::fromUtf8( Protocol::Events::McpSetObjectCoordinate ), &MainWindow::handleMCPSetObjectCoordinate },
         { QString::fromUtf8( Protocol::Events::McpSetObjectExport ), &MainWindow::handleMCPSetObjectExport },
         { QString::fromUtf8( Protocol::Events::McpSetParticleLimit ), &MainWindow::handleMCPSetParticleLimit },
+        { QString::fromUtf8( Protocol::Events::McpGetEstimatedParticleNumber ), &MainWindow::handleMCPGetEstimatedParticleNumber },
         { QString::fromUtf8( Protocol::Events::McpOperateTimeStepControlToolBar ), &MainWindow::handleMCPOperateTimeStepControlToolBar },
         { QString::fromUtf8( Protocol::Events::McpOperatePlayBackControlToolBar ), &MainWindow::handleMCPOperatePlayBackControlToolBar }
     };
@@ -1675,6 +1676,37 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetParticleLimit( const QStrin
     return { response.result, response.code, response.message, {}, response.pending };
 }
 
+// CS の現在ステップに対し、副作用なしで推定粒子数または既存形式のエラーを返す。
+MainWindow::MCPCommandResult MainWindow::handleMCPGetEstimatedParticleNumber( const QString&, const QJsonObject& )
+{
+    if( !m_web_sockets->isConnected() )
+        return { {}, "server_disconnected", "Connect to a CS server before estimating the particle count." };
+    if( *m_viz_mode != Viz::Mode::LocalClientAndServer && *m_viz_mode != Viz::Mode::RemoteClientAndServer )
+        return { {}, "unsupported_mode", "Particle count estimation requires CS mode." };
+    if( m_object_editor->hasInFlightDataRequest() || m_time_step_control_tool_bar->isDataRequestPending() )
+        return { {}, "data_request_in_progress", "The current time step data is still being acquired." };
+    if( m_object_editor->isParticleLimitUpdatePending() )
+        return { {}, "particle_estimate_unavailable", "The particle limit update is awaiting server confirmation." };
+    if( !m_communication->canAttributeParticleHistograms() )
+        return { {}, "particle_estimate_unavailable", "Initialize a CS volume on a connection where histogram replies can be attributed to this client." };
+
+    const auto volume = m_object_editor->particleEstimateVolume();
+    if( !volume )
+        return { {}, "particle_estimate_unavailable", "A CS volume with original bounds is required." };
+    const int appliedTimeStep = m_time_step_control_tool_bar->appliedTimeStep();
+    const int timeStep = appliedTimeStep >= 0 ? appliedTimeStep : volume->timeStep.first;
+    if( timeStep < 0 || timeStep < volume->timeStep.first || timeStep > volume->timeStep.second )
+        return { {}, "particle_estimate_unavailable", "A CS volume with original bounds and a current time step is required." };
+
+    QString error;
+    const auto estimated = m_transfer_function_editor->estimateParticleNumber(
+        QString::fromStdString( volume->uuid ), timeStep, volume->minObjectCoord, volume->maxObjectCoord,
+        volume->particleLimit, error );
+    if( !estimated ) return { {}, "particle_estimate_unavailable", error };
+    return { { { QString::fromUtf8( Protocol::Key::McpEstimatedParticleNumber ),
+                 QVariant::fromValue( QJsonValue( *estimated ) ) } }, {}, {} };
+}
+
 // MCP の設定種別と値を検証し、ツールバーの値が変わったかどうか、またはエラーを返す。
 MainWindow::MCPCommandResult MainWindow::handleMCPOperateTimeStepControlToolBar( const QString&, const QJsonObject& arguments )
 {
@@ -2304,6 +2336,27 @@ void MainWindow::initializeCommunication()
                 m_plot_over_time_editor->onReceivePlotOverTimeParameter(payload);
             });
         connect( m_communication, &Communication::receiveTransferFunctionParameter, m_transfer_function_editor  , &TransferFunctionEditor::onReceiveTransferFunctionParameter );
+        connect( m_communication, &Communication::receiveInitialParticleHistograms, this,
+            [this]( const QJsonObject& payload ) {
+                const auto volume = m_object_editor->particleEstimateVolume();
+                if( volume && m_communication->canAttributeParticleHistograms() )
+                    m_transfer_function_editor->setInitialParticleHistograms(
+                        QString::fromStdString( volume->uuid ), volume->timeStep.first, payload );
+            } );
+        connect( m_object_editor, &ObjectEditor::particleHistogramRequested, this,
+            [this]( quint64 serial, int timeStep, const QString& uuid, const QString& requestId ) {
+                if( m_communication->canAttributeParticleHistograms() )
+                    m_transfer_function_editor->recordParticleHistogramRequest( serial, timeStep, uuid, requestId );
+            } );
+        connect( m_communication, &Communication::glyphRefreshFailed, m_transfer_function_editor,
+                 &TransferFunctionEditor::rejectParticleHistogramRequest );
+        connect( m_communication, &Communication::receiveParticleHistogramReply, this,
+            [this]( const QJsonObject& payload ) {
+                if( m_communication->canAttributeParticleHistograms() )
+                    m_transfer_function_editor->recordParticleHistogramReply( payload );
+            } );
+        connect( m_object_editor, &ObjectEditor::particleHistogramDataReceived,
+                 m_transfer_function_editor, &TransferFunctionEditor::confirmParticleHistogramData );
         connect( m_communication, &Communication::receiveEnsembleStatisticsParameter, m_ensemble_transfer_function_editor, &EnsembleTransferFunctionEditor::onReceiveEnsembleStatisticsParameter );
         connect( m_communication, &Communication::receiveRepetitionLevelParameter , m_repetition_level_control  , &RepetitionLevelControl::onReceiveRepetitionLevelParameter );
 
