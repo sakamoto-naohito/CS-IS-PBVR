@@ -8,11 +8,13 @@
 #include <QSet>
 #include <QUuid>
 #include <optional>
+#include <array>
 #include <cmath>
 #include <algorithm>
 #include "../MCP/MCPWorker.h"
 #include "../MCP/MCPState.h"
 #include "../../Shared/JsonKeys.h"
+#include "../../Shared/TransferFunctionFile.h"
 #include <kvs/Background>
 #include <kvs/EventTimer>
 #include <kvs/PointImporter>
@@ -473,6 +475,11 @@ const QHash<QString, MainWindow::MCPCommandHandler>& MainWindow::mcpCommandHandl
         { QString::fromUtf8( Protocol::Events::McpSetPlotOverTimePoint ), &MainWindow::handleMCPSetPlotOverTimePoint },
         { QString::fromUtf8( Protocol::Events::McpGetScreenshot ), &MainWindow::handleMCPGetScreenshot },
         { QString::fromUtf8( Protocol::Events::McpListColorMapPresets ), &MainWindow::handleMCPListColorMapPresets },
+        { QString::fromUtf8( Protocol::Events::McpSetTransferFunctionNumber ), &MainWindow::handleMCPSetTransferFunctionNumber },
+        { QString::fromUtf8( Protocol::Events::McpSetColorFunctionSynthesizer ), &MainWindow::handleMCPSetColorFunctionSynthesizer },
+        { QString::fromUtf8( Protocol::Events::McpSetOpacityFunctionSynthesizer ), &MainWindow::handleMCPSetOpacityFunctionSynthesizer },
+        { QString::fromUtf8( Protocol::Events::McpSetColorMapExpression ), &MainWindow::handleMCPSetColorMapExpression },
+        { QString::fromUtf8( Protocol::Events::McpSetColorMapControlPoints ), &MainWindow::handleMCPSetColorMapControlPoints },
         { QString::fromUtf8( Protocol::Events::McpSetColorMapPreset ), &MainWindow::handleMCPSetColorMapPreset },
         { QString::fromUtf8( Protocol::Events::McpSetOpacityMapExpression ), &MainWindow::handleMCPSetOpacityMapExpression },
         { QString::fromUtf8( Protocol::Events::McpSetOpacityMapControlPoints ), &MainWindow::handleMCPSetOpacityMapControlPoints },
@@ -643,8 +650,13 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetFontColor( const QString&, 
 }
 
 // 現在の画面と描画設定の状態を取得し、応答結果として返す。
-MainWindow::MCPCommandResult MainWindow::handleMCPGetState( const QString&, const QJsonObject& )
+MainWindow::MCPCommandResult MainWindow::handleMCPGetState( const QString&, const QJsonObject& arguments )
 {
+    const auto maps = arguments.value( QString::fromUtf8( Protocol::Key::McpIncludeMaps ) );
+    const auto histograms = arguments.value( QString::fromUtf8( Protocol::Key::McpIncludeHistograms ) );
+    if( ( !maps.isUndefined() && !maps.isBool() ) || ( !histograms.isUndefined() && !histograms.isBool() ) ||
+        arguments.size() != int( !maps.isUndefined() ) + int( !histograms.isUndefined() ) )
+        return { {}, "invalid_arguments", "IncludeMaps and IncludeHistograms must be booleans." };
     auto result = MCPState::collect( m_screen, m_compositor, *m_viz_mode,
                                      m_object_editor, m_time_step_control_tool_bar,
                                      m_total_particles_tool_bar->totalParticles() );
@@ -680,6 +692,24 @@ MainWindow::MCPCommandResult MainWindow::handleMCPGetState( const QString&, cons
     result.insert( QString::fromUtf8( Protocol::Key::McpBackgroundColorState ), rgbResult( m_screen->scene()->background()->color() ) );
     result.insert( QString::fromUtf8( Protocol::Key::McpLabelsState ), labelResult( *m_fps_label, *m_time_step_label ) );
     result.insert( QString::fromUtf8( Protocol::Key::McpFontColorState ), rgbResult( m_color_map_bar->font().color() ) );
+    QVariant transferFunction;
+    if( m_communication->isInitialized() && m_web_sockets->isConnected() )
+    {
+        QString uuid;
+        int timeStep = m_time_step_control_tool_bar->appliedTimeStep();
+        if( m_communication->canAttributeParticleHistograms() &&
+            ( *m_viz_mode == Viz::Mode::LocalClientAndServer || *m_viz_mode == Viz::Mode::RemoteClientAndServer ) )
+        {
+            const auto volume = m_object_editor->particleEstimateVolume();
+            if( volume )
+            {
+                uuid = QString::fromStdString( volume->uuid );
+                if( timeStep < 0 ) timeStep = volume->timeStep.first;
+            }
+        }
+        transferFunction = m_transfer_function_editor->sentSettings( maps.toBool(), histograms.toBool(), uuid, timeStep );
+    }
+    result.insert( QString::fromUtf8( Protocol::Key::McpTransferFunctionEditor ), transferFunction );
     return { result, {}, {} };
 }
 
@@ -903,6 +933,157 @@ MainWindow::MCPCommandResult MainWindow::handleMCPListColorMapPresets( const QSt
 
     QVariantMap result;
     result.insert( QString::fromUtf8( Protocol::Key::McpColorMapPresets ), presets );
+    return { result, {}, {} };
+}
+
+// MCPから編集できる接続、初期化、操作権限と伝達関数番号を確認する。
+MainWindow::MCPCommandResult MainWindow::checkMCPTransferFunctionEditor( std::optional<int> index ) const
+{
+    if( !m_web_sockets->isConnected() )
+        return { {}, "not_connected", "Connect to the PBVR server before changing transfer functions." };
+    if( !m_communication->isInitialized() || m_transfer_function_editor->numberOfTransferFunctions() == 0 )
+        return { {}, "transfer_function_unavailable", "No transfer function is available. Run initialize first." };
+    if( !m_transfer_function_editor->canApplyMcpSettings() )
+        return { {}, "permission_denied", "Transfer Function Editor controls are disabled for this client." };
+    if( index && *index >= m_transfer_function_editor->numberOfTransferFunctions() )
+        return { {}, "invalid_arguments", QStringLiteral( "tf_index must be less than the number of transfer functions (%1)." )
+            .arg( m_transfer_function_editor->numberOfTransferFunctions() ) };
+    return {};
+}
+
+// 総数を検証してApplyし、送信済みの総数との一致を返す。
+MainWindow::MCPCommandResult MainWindow::handleMCPSetTransferFunctionNumber( const QString&, const QJsonObject& arguments )
+{
+    const auto numberKey = QString::fromUtf8( Protocol::Key::TFNumber );
+    const int number = arguments.value( numberKey ).toInt( -1 );
+    if( arguments.size() != 1 || number < 1 || number > TransferFunctionFile::MaximumCount )
+        return { {}, "invalid_arguments", "Specify an integer number from 1 to 16." };
+    const auto check = checkMCPTransferFunctionEditor();
+    if( !check.code.isEmpty() ) return check;
+    using Result = TransferFunctionEditor::McpApplyResult;
+    int sentNumber = 0;
+    const auto applied = m_transfer_function_editor->applyNumber( number, sentNumber );
+    if( applied == Result::InvalidExpression )
+        return { {}, "invalid_arguments", "The edited synthesizers must be valid for the requested count. Remove any references to functions being deleted before reducing the count." };
+    if( applied == Result::SendFailed )
+        return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
+    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied }, { numberKey, sentNumber } }, {}, {} };
+}
+
+// 色の合成式を検証してApplyし、送信済みの式と比較する。
+MainWindow::MCPCommandResult MainWindow::handleMCPSetColorFunctionSynthesizer( const QString&, const QJsonObject& arguments )
+{
+    return handleMCPSynthesizer( arguments, true );
+}
+
+// 不透明度の合成式を検証してApplyし、送信済みの式と比較する。
+MainWindow::MCPCommandResult MainWindow::handleMCPSetOpacityFunctionSynthesizer( const QString&, const QJsonObject& arguments )
+{
+    return handleMCPSynthesizer( arguments, false );
+}
+
+// 指定チャンネルの合成式を検証してApplyし、送信済みの式を返す。
+MainWindow::MCPCommandResult MainWindow::handleMCPSynthesizer( const QJsonObject& arguments, bool color )
+{
+    const auto expressionKey = QString::fromUtf8( Protocol::Key::McpExpression );
+    const auto expression = arguments.value( expressionKey ).toString();
+    if( arguments.size() != 1 || expression.trimmed().isEmpty() )
+        return { {}, "invalid_arguments", "Specify a non-empty Expression string." };
+    const auto check = checkMCPTransferFunctionEditor();
+    if( !check.code.isEmpty() ) return check;
+    using Result = TransferFunctionEditor::McpApplyResult;
+    using Target = TransferFunctionEditor::RangeTarget;
+    QString sentExpression;
+    const auto applied = m_transfer_function_editor->applySynthesizer( color ? Target::Color : Target::Opacity, expression, sentExpression );
+    if( applied == Result::InvalidExpression )
+        return { {}, "invalid_arguments", color ?
+            "Invalid color synthesizer expression. Use existing color functions C1 through C[N]." :
+            "Invalid opacity synthesizer expression. Use existing opacity functions O1 through O[N]." };
+    if( applied == Result::SendFailed )
+        return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
+    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied }, { expressionKey, sentExpression } }, {}, {} };
+}
+
+// RGBの3式を評価し、全点が有効な場合にカラーマップを適用する。
+MainWindow::MCPCommandResult MainWindow::handleMCPSetColorMapExpression( const QString&, const QJsonObject& arguments )
+{
+    using namespace Protocol::Key;
+    const int index = arguments.value( QString::fromUtf8( Index ) ).toInt( -1 );
+    const std::array<QString, 3> expressions{
+        arguments.value( QString::fromUtf8( McpRedExpression ) ).toString(),
+        arguments.value( QString::fromUtf8( McpGreenExpression ) ).toString(),
+        arguments.value( QString::fromUtf8( McpBlueExpression ) ).toString()
+    };
+    if( arguments.size() != 4 || index < 0 || std::any_of( expressions.begin(), expressions.end(),
+        []( const QString& expression ) { return expression.trimmed().isEmpty(); } ) )
+        return { {}, "invalid_arguments", "Specify a non-negative integer Index and three non-empty RGB expression strings." };
+    const auto check = checkMCPTransferFunctionEditor( index );
+    if( !check.code.isEmpty() ) return check;
+
+    ColorMapEditor::ExpressionError error;
+    const auto colors = ColorMapEditor::colorMapFromExpression( expressions, error );
+    if( error == ColorMapEditor::ExpressionError::Syntax )
+        return { {}, "invalid_arguments", "Invalid RGB expression. Use x, numbers, + - * / ^ ( ), and sin, cos, tan, sqrt, log, exp." };
+    if( error == ColorMapEditor::ExpressionError::Undefined )
+        return { {}, "invalid_arguments", "All three RGB expressions must evaluate to finite values at each of the 256 sample positions." };
+    return applyMCPColorMap( index, colors, true );
+}
+
+// 制御点の各成分と位置を検証し、GUIと同じ補間でカラーマップを適用する。
+MainWindow::MCPCommandResult MainWindow::handleMCPSetColorMapControlPoints( const QString&, const QJsonObject& arguments )
+{
+    using namespace Protocol::Key;
+    const int index = arguments.value( QString::fromUtf8( Index ) ).toInt( -1 );
+    const auto points = arguments.value( QString::fromUtf8( McpControlPoints ) ).toArray();
+    if( arguments.size() != 2 || index < 0 || points.size() < 2 || points.size() > TransferFunctionFile::Resolution )
+        return { {}, "invalid_arguments", "Specify a non-negative integer Index and 2 to 256 control points." };
+    const auto check = checkMCPTransferFunctionEditor( index );
+    if( !check.code.isEmpty() ) return check;
+
+    QVector<QPair<float, QColor>> controlPoints;
+    QVector<float> positions;
+    for( const auto point : points )
+    {
+        const auto object = point.toObject();
+        const std::array<QJsonValue, 4> values{ object.value( QString::fromUtf8( X ) ),
+            object.value( QString::fromUtf8( R ) ), object.value( QString::fromUtf8( G ) ), object.value( QString::fromUtf8( B ) ) };
+        if( object.size() != 4 || std::any_of( values.begin(), values.end(), []( const QJsonValue& value )
+            { return !value.isDouble() || !std::isfinite( value.toDouble() ) || value.toDouble() < 0.0 || value.toDouble() > 1.0; } ) )
+            return { {}, "invalid_arguments", "Each control point must contain X, R, G, and B numbers from 0 to 1." };
+        const float x = static_cast<float>( values[0].toDouble() );
+        const auto byte = []( const QJsonValue& value ) { return static_cast<int>( static_cast<float>( value.toDouble() ) * 255.0 ); };
+        controlPoints.append( { x, QColor( byte( values[1] ), byte( values[2] ), byte( values[3] ) ) } );
+        positions.append( x );
+    }
+    std::sort( positions.begin(), positions.end() );
+    if( std::adjacent_find( positions.begin(), positions.end() ) != positions.end() )
+        return { {}, "invalid_arguments", "Control point positions must be distinct at the Color Map Editor's single-precision resolution." };
+    return applyMCPColorMap( index, ColorMapEditor::colorMapFromControlPoints( controlPoints ), false );
+}
+
+// 生成済みのRGB値をApplyし、全点の比較結果と必要に応じて代表3点の色を返す。
+MainWindow::MCPCommandResult MainWindow::applyMCPColorMap( int index, const QVector<QColor>& colors, bool includeSamples )
+{
+    using namespace Protocol::Key;
+    using Result = TransferFunctionEditor::McpApplyResult;
+    QVector<QColor> sent;
+    const auto applied = m_transfer_function_editor->applyColorMap( index, colors, sent );
+    if( applied == Result::SendFailed )
+        return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
+    QVariantMap result{ { QString::fromUtf8( McpApplied ), applied == Result::Applied } };
+    if( includeSamples )
+    {
+        if( sent.size() != TransferFunctionFile::Resolution )
+            return { {}, "transfer_function_unavailable", "The sent color map does not contain 256 samples." };
+        const auto rgb = [&]( qsizetype i )
+        {
+            const auto& color = sent.at( i );
+            return QVariantList{ color.red(), color.green(), color.blue() };
+        };
+        result.insert( QString::fromUtf8( McpStartColor ), rgb( 0 ) );
+        result.insert( QString::fromUtf8( McpMiddleColor ), rgb( 128 ) );
+        result.insert( QString::fromUtf8( McpEndColor ), rgb( 255 ) );
+    }
     return { result, {}, {} };
 }
 

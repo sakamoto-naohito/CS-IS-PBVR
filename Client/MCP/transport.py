@@ -15,7 +15,7 @@ from pathlib import Path
 import anyio
 
 LOG = logging.getLogger(__name__)
-VERSION = 1
+VERSION = 2
 MAX_LINE = 1024 * 1024
 MAX_COMMAND_LINE = 64 * 1024  # MCPWorker が受け付ける改行を除いた最大バイト数。
 

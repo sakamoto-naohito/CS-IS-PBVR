@@ -2,6 +2,8 @@
 
 Codex、ChatGPT Work（デスクトップアプリ内）、Claude Desktopのいずれか → MCP stdio → `server.py` → `command.txt` → Client →
 `structured.log` → Python → 接続元アプリの構成です。PythonはPBVRを起動しません。
+
+ローカルのファイル通信はバージョン2です。PBVR Client と Python MCP サーバーは同時に更新してください。公開MCPツールは従来の引数と応答形式を使います。ファイル通信を直接使う場合は [PROTOCOL.md](PROTOCOL.md) のキーを指定してください。
 PBVRは利用者が手動起動します。通信フォルダーごとにPBVR・Python各1インスタンスを前提とします。
 
 `get_state` は Client の現在の状態を取得します。`result.total_particles` は直近のデータ要求完了時に Total Particles ツールバーへ反映された粒子数です。集計対象がなければ `0` を返します。
@@ -70,6 +72,10 @@ IPv4 または IPv6 アドレスを指定すると、今回の接続だけホス
 `set_opacity_map_expression` は `tf_index`（0 が GUI の O1）で指定した伝達関数の不透明度マップを、`x`（値の範囲の下端が 0、上端が 1）の式 `expression` の評価結果に置き換え、Transfer Function Editor の Apply を実行します。送信済みの設定への反映結果は `applied`、不透明度の最小値と最大値は `min_opacity` と `max_opacity` に入ります。可視化に反映するときは、続けて `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 `set_opacity_map_control_points` は `tf_index`（0 が GUI の O1）で指定した伝達関数の不透明度マップを、`points` の各点（`x` は値の範囲の下端が 0、上端が 1、`opacity` は 0〜1）を結んだ折れ線に置き換え、Transfer Function Editor の Apply を実行します。戻り値と反映の手順は `set_opacity_map_expression` と同じです。
 `set_transfer_function_range` は `tf_index` で指定した伝達関数の色（`channel` が `color`）または不透明度（`opacity`）について、値の範囲を設定し、Transfer Function Editor の Apply を実行します。`mode` が `user` のときは `range_min` から `range_max` まで、`server` のときはサーバがデータから求めた最小・最大が範囲になります。送信済みの設定への反映結果は `applied`、範囲の決め方と値は `mode`、`user_min`、`user_max`、サーバから届いたデータの最小・最大は `server_min`、`server_max` に入ります。可視化に反映するときは、続けて `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
+`set_transfer_function_number` は伝達関数の総数を 1～16 に変更します。`set_color_function_synthesizer` と `set_opacity_function_synthesizer` は、描画に使う色と不透明度の合成式をそれぞれ設定します。`set_color_map_expression` は RGB の式を評価し、`set_color_map_control_points` は RGB の制御点を補間して、対象の色マップを設定します。いずれも Transfer Function Editor の Apply 後に送信済み設定を照合して `applied` を返します。描画には設定の最後に `operate_play_back_control_tool_bar` で `{"button":"jump"}` を実行します。
+
+`get_state` の `result.transfer_function_editor` は、送信済みの総数、合成式、各関数の変数と値域を返します。`include_maps=true` と `include_histograms=true` で、全関数のマップとヒストグラムをそれぞれ追加できます。サーバから受信した統計のうち現在の設定に対応すると確認できた値を返し、それ以外は `null` です。
+
 `set_transfer_function_variable` は `tf_index` で指定した伝達関数の色（`channel` が `color`）または不透明度（`opacity`）の変数を、式 `variable`（例 `q2`、`z`、`sqrt(q1^2+q2^2+q3^2)`）に設定し、Transfer Function Editor の Apply を実行します。サーバは式を検査しないため、送信前に書き方とデータの成分数を確かめ、誤りがあればエラーを返します。送信済みの設定への反映結果は `applied`、設定された式は `variable` に入ります。可視化に反映するときは、続けて `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 `set_color_map_selector_tool_bar` は、0 始まりの `index` でスクリーンの凡例バーに表示する項目を選択します。適用後の `selected_label` と `selected_index` は、`get_state` の `result.color_map_selector` でも確認できます。
 要求・応答はUTF-8のJSON Linesで、`request_id`により照合します。自動再送は行いません。
@@ -121,6 +127,7 @@ LinuxのPBVR側ファイル通信は未対応です。OpenXRも対象外です�
 | server.py | 共有の通信経路を初期化し、MCPツールを登録してstdioで公開するFastMCPエントリーポイント |
 | tools/ | メイン画面・機能ウィジェット・ツールバーごとのMCPツール定義と記入例 |
 | transport.py | 一意ID付き要求の追記、応答追尾、排他、期限管理 |
+| tool_transport.py | 公開MCPツールとファイル通信の引数・応答キーを変換 |
 | remote_mcp/ | Windows側のWebSocket中継と依存定義 |
 | remote_mcp.windows.example.json | s86のClaude Codeから接続するためのWindows側中継設定例 |
 | MCPFileChannel.h/.cpp | ワーカースレッド専用のファイル読み書き・履歴整合性確認 |
@@ -263,7 +270,7 @@ PBVR Clientは起動時に不足している通信ファイルを作成し、既
    args = ["/Users/your-user/path/to/CS-IS-PBVR/Client/MCP/server.py"]
    cwd = "/Users/your-user/path/to/CS-IS-PBVR/Client/MCP"
    tool_timeout_sec = 180
-   enabled_tools = ["get_state", "get_screenshot", "list_color_map_presets", "set_color_map_selector_tool_bar", "set_color_map_preset", "set_opacity_map_expression", "set_opacity_map_control_points", "set_transfer_function_range", "set_transfer_function_variable", "set_repetition_level", "set_point_size", "set_shading", "set_color_map_bar", "set_orientation_axis", "set_back_ground_color", "set_resolution", "set_label", "set_font_color", "set_volume_transform", "operate_play_back_control_tool_bar", "operate_time_step_control_tool_bar", "load_object", "delete_object", "set_display", "set_keep_initial", "set_keep_final", "set_focus", "set_object_color", "set_object_opacity", "set_particle_limit", "get_estimated_particle_number", "set_object_coordinate", "set_object_export", "connect", "initialize", "disconnect", "set_animation_image_capture", "set_animation_interpolation", "get_animation_key_frame", "delete_animation_key_frame", "delete_animation_all_key_frames", "play_animation", "save_animation_key_frames", "load_animation_key_frames"]
+   enabled_tools = ["get_state", "get_screenshot", "list_color_map_presets", "set_color_map_selector_tool_bar", "set_color_map_preset", "set_transfer_function_number", "set_color_function_synthesizer", "set_opacity_function_synthesizer", "set_color_map_expression", "set_color_map_control_points", "set_opacity_map_expression", "set_opacity_map_control_points", "set_transfer_function_range", "set_transfer_function_variable", "set_repetition_level", "set_point_size", "set_shading", "set_color_map_bar", "set_orientation_axis", "set_back_ground_color", "set_resolution", "set_label", "set_font_color", "set_volume_transform", "operate_play_back_control_tool_bar", "operate_time_step_control_tool_bar", "load_object", "delete_object", "set_display", "set_keep_initial", "set_keep_final", "set_focus", "set_object_color", "set_object_opacity", "set_particle_limit", "get_estimated_particle_number", "set_object_coordinate", "set_object_export", "connect", "initialize", "disconnect", "set_animation_image_capture", "set_animation_interpolation", "get_animation_key_frame", "delete_animation_key_frame", "delete_animation_all_key_frames", "play_animation", "save_animation_key_frames", "load_animation_key_frames"]
 
    [mcp_servers.pbvr.env]
    PBVR_CTRL_DIR = "/Users/your-user/path/to/CS-IS-PBVR/Client/MCP/ctrl"
@@ -401,7 +408,7 @@ Windowsが開いているファイルの削除・置換を拒否する場合、�
 
 1. 両プロセスに同じ既存の絶対通信パスを設定し、PBVR→接続元アプリの順で起動する。
    macOSではMCP受付がWindows専用エラーにならないこと、日本語・空白を含むパスでも接続できることを確認する。
-2. 公開ツールに`get_state`、`set_glyph_parameter`、`get_screenshot`、`list_color_map_presets`、`set_color_map_selector_tool_bar`、`set_color_map_preset`、`set_opacity_map_expression`、`set_opacity_map_control_points`、`set_transfer_function_range`、`set_transfer_function_variable`、`set_repetition_level`、`set_point_size`、`set_shading`、`set_color_map_bar`、`set_orientation_axis`、`set_back_ground_color`、`set_resolution`、`set_label`、`set_font_color`、`set_volume_transform`、`operate_play_back_control_tool_bar`、`operate_time_step_control_tool_bar`、`load_object`、`delete_object`、`set_display`、`set_keep_initial`、`set_keep_final`、`set_focus`、`set_object_color`、`set_object_opacity`、`set_particle_limit`、`get_estimated_particle_number`、`set_object_coordinate`、`set_object_export`、`connect`、`initialize`、`disconnect`、`transfer_operator`、`send_chat`、`get_chat_log`、`add_share_view`、`get_share_list`、`apply_share_view`、`set_animation_image_capture`、`set_animation_interpolation`、`get_animation_key_frame`、`delete_animation_key_frame`、`delete_animation_all_key_frames`、`play_animation`、`save_animation_key_frames`、`load_animation_key_frames`が表示されることを確認し、`get_state`を呼び出す。
+2. 公開ツールに`get_state`、`set_glyph_parameter`、`get_screenshot`、`list_color_map_presets`、`set_color_map_selector_tool_bar`、`set_color_map_preset`、`set_transfer_function_number`、`set_color_function_synthesizer`、`set_opacity_function_synthesizer`、`set_color_map_expression`、`set_color_map_control_points`、`set_opacity_map_expression`、`set_opacity_map_control_points`、`set_transfer_function_range`、`set_transfer_function_variable`、`set_repetition_level`、`set_point_size`、`set_shading`、`set_color_map_bar`、`set_orientation_axis`、`set_back_ground_color`、`set_resolution`、`set_label`、`set_font_color`、`set_volume_transform`、`operate_play_back_control_tool_bar`、`operate_time_step_control_tool_bar`、`load_object`、`delete_object`、`set_display`、`set_keep_initial`、`set_keep_final`、`set_focus`、`set_object_color`、`set_object_opacity`、`set_particle_limit`、`get_estimated_particle_number`、`set_object_coordinate`、`set_object_export`、`connect`、`initialize`、`disconnect`、`transfer_operator`、`send_chat`、`get_chat_log`、`add_share_view`、`get_share_list`、`apply_share_view`、`set_animation_image_capture`、`set_animation_interpolation`、`get_animation_key_frame`、`delete_animation_key_frame`、`delete_animation_all_key_frames`、`play_animation`、`save_animation_key_frames`、`load_animation_key_frames`が表示されることを確認し、`get_state`を呼び出す。
    `ok:true`、空データでは`objects:[]`・`current_time_step:null`・`total_particles:0`を確認する。
    空データの状態で `operate_time_step_control_tool_bar` に `{"parameter":"min","value":0}` を渡し、`time_step_range_unavailable` が返り、Min 欄が変わらないことを確認する。
    データ登録後もGUIの適用済み状態と応答を照合し、取得が設定変更やデータ要求を起こさないことを確認する。

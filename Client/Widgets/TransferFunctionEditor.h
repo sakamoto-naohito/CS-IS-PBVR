@@ -4,7 +4,10 @@
 #include <QDialog>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QJsonArray>
 #include <QVector>
+#include <QVariant>
+#include <array>
 #include <deque>
 #include <optional>
 #include <vector>
@@ -77,6 +80,14 @@ public:
     // 反映結果とあわせて、送信済みの設定の変数を sentVariable に入れる。
     VariableResult applyVariable( int index, VariableTarget target, const QString& variable, QString& sentVariable );
 
+    // MCP用の適用結果を返す。送信済みの値は各出力引数に入れる。
+    enum class McpApplyResult { Applied, NotApplied, InvalidExpression, SendFailed };
+    bool canApplyMcpSettings() const;
+    McpApplyResult applyNumber( int number, int& sentNumber );
+    McpApplyResult applySynthesizer( RangeTarget target, const QString& expression, QString& sentExpression );
+    McpApplyResult applyColorMap( int index, const QVector<QColor>& colors, QVector<QColor>& sentColors );
+    QVariant sentSettings( bool includeMaps, bool includeHistograms, const QString& uuid, int timeStep ) const;
+
     // サーバから届いたデータの成分数（変数の式に書ける q1〜qN の N）を保持する。
     void onUpdateNumberOfVector( const int numberOfVector );
     // データの成分数を返す。まだ届いていない場合は 0 以下を返す。
@@ -139,12 +150,24 @@ private:
         std::pair<double, double> binRange;
         std::vector<int> counts;
     };
+    // 関数ごとに変数とヒストグラムの集計条件の変更を記録する。
+    struct StatisticsRevision
+    {
+        quint64 variable = 0;
+        quint64 histogram = 0;
+    };
+    using StatisticsRevisions = std::vector<std::array<StatisticsRevision, 2>>;
+    StatisticsRevisions m_statistics_revisions;
+    quint64 m_statistics_revision = 0;
+
     struct ParticleHistograms
     {
         QString uuid;
         int timeStep = -1;
         quint64 serial = 0;
         std::vector<ParticleHistogram> functions;
+        QJsonArray data;
+        StatisticsRevisions revisions;
     };
     struct ParticleHistogramRequest
     {
@@ -153,6 +176,7 @@ private:
         int timeStep;
         quint64 serial;
         std::vector<std::string> variables;
+        StatisticsRevisions revisions;
     };
     bool m_particle_estimate_settings_available = false;
     std::deque<ParticleHistogramRequest> m_particle_histogram_requests;
@@ -167,6 +191,10 @@ private:
         const QJsonObject& payload, const std::vector<std::string>& variables );
     // テキストとバイナリの両方が揃ったときだけ集計を確定する。
     void confirmParticleHistograms();
+
+    // 送信または初期化で確定した設定から、統計の有効性と送信済み設定を更新する。
+    void updateSentSettings( const TransferFunction& settings );
+    bool applyChanges();
 
     void updateUIFromUserInput( UpdateTarget target );
     void updateUIFromServer( UpdateTarget target );

@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QVariantMap>
 #include <QFileDialog>
+#include <optional>
 
 #include <kvs/ColorMapBar>
 #include <kvs/Label>
@@ -189,6 +190,14 @@ private:
     MCPCommandResult handleMCPApplyShareView( const QString&, const QJsonObject& arguments );
     MCPCommandResult handleMCPGetScreenshot( const QString&, const QJsonObject& );
     MCPCommandResult handleMCPListColorMapPresets( const QString&, const QJsonObject& );
+    MCPCommandResult handleMCPSetTransferFunctionNumber( const QString&, const QJsonObject& arguments );
+    MCPCommandResult handleMCPSetColorFunctionSynthesizer( const QString&, const QJsonObject& arguments );
+    MCPCommandResult handleMCPSetOpacityFunctionSynthesizer( const QString&, const QJsonObject& arguments );
+    MCPCommandResult handleMCPSetColorMapExpression( const QString&, const QJsonObject& arguments );
+    MCPCommandResult handleMCPSetColorMapControlPoints( const QString&, const QJsonObject& arguments );
+    MCPCommandResult checkMCPTransferFunctionEditor( std::optional<int> index = std::nullopt ) const;
+    MCPCommandResult handleMCPSynthesizer( const QJsonObject& arguments, bool color );
+    MCPCommandResult applyMCPColorMap( int index, const QVector<QColor>& colors, bool includeSamples );
     MCPCommandResult handleMCPSetColorMapPreset( const QString&, const QJsonObject& arguments );
     MCPCommandResult handleMCPSetOpacityMapExpression( const QString&, const QJsonObject& arguments );
     MCPCommandResult handleMCPSetOpacityMapControlPoints( const QString&, const QJsonObject& arguments );

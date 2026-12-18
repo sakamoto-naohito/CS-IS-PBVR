@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from transport import FileTransport
 
@@ -48,6 +48,48 @@ class SetTransferFunctionVariableResult(BaseModel):
     variable: str = Field(strict=True, description="サーバへ送信済みの設定に入っている変数の式")
 
 
+class TransferFunctionApplyResult(BaseModel):
+    applied: bool = Field(strict=True, description="送信済みの設定が指定内容と一致しているか")
+
+
+class TransferFunctionNumberResult(TransferFunctionApplyResult):
+    number: int = Field(strict=True, ge=1, le=16, description="送信済みの伝達関数の総数")
+
+
+class TransferFunctionSynthesizerResult(TransferFunctionApplyResult):
+    expression: str = Field(strict=True, description="送信済みの合成式")
+
+
+ColorExpression = Annotated[str, Field(strict=True, min_length=1, max_length=500, description="x だけを使う色成分の数式")]
+ColorComponent = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
+RgbComponent = Annotated[int, Field(strict=True, ge=0, le=255)]
+RgbSample = Annotated[list[RgbComponent], Field(min_length=3, max_length=3)]
+
+
+class ColorControlPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: ColorComponent = Field(description="値域の下端 0 から上端 1 までの位置")
+    red: ColorComponent = Field(description="赤の強度")
+    green: ColorComponent = Field(description="緑の強度")
+    blue: ColorComponent = Field(description="青の強度")
+
+
+class ColorMapExpressionResult(TransferFunctionApplyResult):
+    start_color: RgbSample = Field(description="インデックス 0 の RGB")
+    middle_color: RgbSample = Field(description="インデックス 128 の RGB")
+    end_color: RgbSample = Field(description="インデックス 255 の RGB")
+
+
+async def _apply(transport: FileTransport, command: str, arguments: dict) -> dict:
+    """GUIでApplyを実行するMCP要求を送り、応答の結果を返す。"""
+    response = await transport.request(command, arguments=arguments)
+    if not response["ok"]:
+        error = response["error"]
+        raise RuntimeError(f"{error['code']}: {error['message']}")
+    return response["result"]
+
+
 # ファイル通信で使う範囲の決め方の番号（Transfer Function Editor がサーバへ送る値と同じ）
 _RANGE_MODE_NUMBERS = {"user": 1, "server": 2}
 _RANGE_MODE_NAMES = {number: name for name, number in _RANGE_MODE_NUMBERS.items()}
@@ -55,6 +97,136 @@ _RANGE_MODE_NAMES = {number: name for name, number in _RANGE_MODE_NUMBERS.items(
 
 def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
     """mcp に TransferFunctionEditor のツールを登録し、transport で GUI に要求を送る。"""
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, destructiveHint=True))
+    async def set_transfer_function_number(
+        number: Annotated[int, Field(strict=True, ge=1, le=16, description="変更後の伝達関数の総数")],
+    ) -> TransferFunctionNumberResult:
+        """
+        伝達関数を追加・削除する。number は Settings の Number of Transfer Functions に対応する総数で、1～16。
+        各伝達関数は Color Function と Opacity Function の組で、変数、値域、マップを独立して持つ。
+        例えば 2 個から number=3 にすると末尾に C3 と O3 が追加され、ほかのツールでは tf_index=2 を指定する。
+        追加時は既存の設定を維持し、新しい関数は両方とも変数 q1、範囲 0～1、モード "user"。
+        色はデフォルトの配色で、不透明度は 0 から 1 へ直線的に増加する。
+        追加した関数を表示に使うには、必要に応じて変数、値域、マップを設定し、各 Synthesizer で関数を指定する。
+        減少時は末尾から削除され、再追加しても削除した設定は復元されない。
+        ユーザーが明示的に要求した場合に限って減らす。一時的に使わない関数は Synthesizer の式から外す。
+        編集中の Color または Opacity Synthesizer が削除対象を参照している場合はエラー。先に合成式を変更する。
+        先に connect と initialize を済ませる。Transfer Function Editor の Apply 前の変更もまとめて送信する。
+        手動では Number of Transfer Functions に総数を入力し、Transfer Function Editor の Apply、jump の順に操作する。
+        Apply 後の送信済み設定が指定の総数と一致すれば applied=true。同じ数の場合も true で、number は送信済みの総数。
+        画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。一連の設定の最後に 1 回でよい。
+        """
+        result = await _apply(transport, "SetTransferFunctionNumber", {"TFNumber": number})
+        return TransferFunctionNumberResult(applied=result["Applied"], number=result["TFNumber"])
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    async def set_color_function_synthesizer(
+        expression: Annotated[str, Field(strict=True, min_length=1, description="描画に使用する色関数の合成式")],
+    ) -> TransferFunctionSynthesizerResult:
+        """
+        描画に使う色関数の切り替えや、複数の色関数の合成に使う。GUI の Function は編集対象、Synthesizer は描画に使う色を選ぶ。
+        C1～C[N] は各伝達関数の変数、値域、マップから求めた色。N は総数で、tf_index=0 は C1。
+        必要な関数がなければ、先に set_transfer_function_number で数を増やす。
+        RGB の各成分を 0～1 に正規化して同じ式を適用し、結果を各成分について 0～1 に制限する。
+        C2 だけなら "C2"、加算は "C1+C2"、均等な合成は "(C1+C2)/2"、7対3は "0.7*C1+0.3*C2"、乗算は "C1*C2"。
+        加算では白に、乗算では黒に近づく場合がある。乗算の * は明示する。
+        色を決める物理量の変更には set_transfer_function_variable を channel="color" で使う。
+        色と不透明度の Synthesizer は独立しており、不透明度の切り替えには set_opacity_function_synthesizer を使う。
+        構文が不正な式や存在しない色関数への参照はエラー。総数、変数、値域、マップ、不透明度はこのツールの変更対象外。
+        先に connect と initialize を済ませる。Transfer Function Editor の Apply 前の変更もまとめて送信する。
+        手動では Color Function の Synthesizer に式を入力し、Transfer Function Editor の Apply、jump の順に操作する。
+        Apply 後の送信済み設定が指定の式と一致すれば applied=true。同じ式の場合も true で、expression は送信済みの式。
+        画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
+        """
+        result = await _apply(transport, "SetColorFunctionSynthesizer", {"Expression": expression})
+        return TransferFunctionSynthesizerResult(applied=result["Applied"], expression=result["Expression"])
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    async def set_opacity_function_synthesizer(
+        expression: Annotated[str, Field(strict=True, min_length=1, description="描画に使用する不透明度関数の合成式")],
+    ) -> TransferFunctionSynthesizerResult:
+        """
+        不透明度関数を切り替えたり合成したりして、表示する領域や透明度を調整する。
+        GUI の Function は編集対象を選び、Synthesizer は描画に使う不透明度を決める。
+        O1～O[N] は各伝達関数の変数、値域、マップから求めた不透明度。N は総数で、tf_index=0 は O1。
+        必要な関数がなければ、先に set_transfer_function_number で数を増やす。
+        0 が完全に透明、1 が完全に不透明。合成結果は 0～1 に制限される。
+        O2 だけなら "O2"、加算は "O1+O2"、両方が高い領域の強調は "O1*O2"、
+        高い方を採用するなら "max(O1,O2)"、半分にするなら "0.5*O1"。
+        例えば O1 を高温領域で、O2 を高圧領域で不透明にすると、"O1*O2" で高温かつ高圧の領域を強調できる。
+        物理量の変更には set_transfer_function_variable を channel="opacity" で使う。
+        色と不透明度の Synthesizer は独立しており、色の切り替えには set_color_function_synthesizer を使う。
+        構文が不正な式や存在しない不透明度関数への参照はエラー。総数、変数、値域、マップ、色はこのツールの変更対象外。
+        先に connect と initialize を済ませる。Transfer Function Editor の Apply 前の変更もまとめて送信する。
+        手動では Opacity Function の Synthesizer に式を入力し、Transfer Function Editor の Apply、jump の順に操作する。
+        Apply 後の送信済み設定が指定の式と一致すれば applied=true。同じ式の場合も true で、expression は送信済みの式。
+        画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
+        """
+        result = await _apply(transport, "SetOpacityFunctionSynthesizer", {"Expression": expression})
+        return TransferFunctionSynthesizerResult(applied=result["Applied"], expression=result["Expression"])
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    async def set_color_map_expression(
+        tf_index: Annotated[int, Field(strict=True, ge=0, le=15, description="0 始まりの伝達関数番号。0 が C1")],
+        red_expression: ColorExpression,
+        green_expression: ColorExpression,
+        blue_expression: ColorExpression,
+    ) -> ColorMapExpressionResult:
+        """
+        値に応じた色を RGB それぞれの数式で設定する。プリセットを使う場合は set_color_map_preset を使う。
+        tf_index=0 は GUI の C1。式に使える変数は x だけで、色関数の値域の下端が 0、上端が 1。
+        RGB の強度は 0 が最小、1 が最大。赤は (1,0,0)、緑は (0,1,0)、青は (0,0,1)、白は (1,1,1)、黒は (0,0,0)。
+        x=i/255 の 256 点で評価し、各成分を 0～1 に制限してから 255 倍し、小数点以下を切り捨てる。
+        数値、x、+ - * / ^ ( )、sin cos tan sqrt log exp が使える。log は自然対数。
+        pi、e、abs、max、min、比較演算子は使えない。円周率は 3.14159265、絶対値は sqrt(a^2) で代用する。
+        数値は .5 でなく 0.5 と書き、乗算は 2*x のように * を書く。-a^2 は (-a)^2 になるため、符号を反転するなら 0-a^2 と書く。
+        ひな形（赤、緑、青の順）。黒から白は (x,x,x)、白から黒は (1-x,1-x,1-x)、青から赤は (x,0,1-x)。
+        青→白→赤は (2*x,1-sqrt((2*x-1)^2),2*(1-x))、黒→赤→黄は (2*x,2*x-1,0)、赤一色は (1,0,0)。
+        中央付近だけ緑にするガウス型は (0,exp(0-((x-0.5)/0.1)^2),0)。
+        sqrt(x-0.5) のように 1 点でも計算できない式や構文エラーがあれば、マップは変更されない。
+        この操作の変更対象は色マップ。不透明度、変数、値域の編集にはそれぞれのツールを使う。
+        Apply 後の送信済み設定と全256点が一致すれば applied=true。同じ色マップの場合も true。
+        start_color、middle_color、end_color は送信済みの位置 0、128、255 の色で、[R,G,B] の各成分は 0～255 の整数。
+        配色が意図と異なる場合は式を直して呼び直す。
+        先に connect と initialize を済ませる。Transfer Function Editor の Apply 前の変更もまとめて送信する。
+        手動では対象の Color Function を選び、Edit Color Map の Expression タブに RGB の式を入力して Apply、
+        Transfer Function Editor の Apply、jump の順に操作する。
+        画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
+        """
+        result = await _apply(transport, "SetColorMapExpression", {
+            "Index": tf_index, "RedExpression": red_expression, "GreenExpression": green_expression,
+            "BlueExpression": blue_expression,
+        })
+        return ColorMapExpressionResult(applied=result["Applied"], start_color=result["StartColor"],
+                                        middle_color=result["MiddleColor"], end_color=result["EndColor"])
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    async def set_color_map_control_points(
+        tf_index: Annotated[int, Field(strict=True, ge=0, le=15, description="0 始まりの伝達関数番号。0 が C1")],
+        points: Annotated[list[ColorControlPoint], Field(min_length=2, max_length=256, description="カラーマップの制御点")],
+    ) -> TransferFunctionApplyResult:
+        """
+        物理量の各値に対応する色を制御点で指定する。tf_index=0 は GUI の C1。
+        x は値域の下端 0 から上端 1 までの位置で、例えば値域 100～500 なら x=0.5 は 300。
+        red、green、blue は 0～1。赤は (1,0,0)、緑は (0,1,0)、青は (0,0,1)、白は (1,1,1)、黒は (0,0,0)。
+        2～256 個の点を指定できる。x の昇順に並べ、隣接点の各 RGB 成分を直線補間して 256 点を生成する。
+        最初の点より左は最初の色、最後の点より右は最後の色になる。全体を指定するには x=0 と x=1 を含める。
+        同じ x は指定できない。色を急に切り替えるなら x をわずかにずらした 2 点を使う。
+        例えば低い値を青、中間を白、高い値を赤にする。プリセットを使う場合は set_color_map_preset を使う。
+        各成分は補間前に 0～255 の整数に変換され、256 点の位置で補間されるため、指定色とわずかに異なる場合がある。
+        この操作の変更対象は色マップ。不透明度、変数、値域の編集にはそれぞれのツールを使う。
+        先に connect と initialize を済ませる。Transfer Function Editor の Apply 前の変更もまとめて送信する。
+        手動では対象の Color Function を選び、Edit Color Map の Control Points タブに点数と Point、Red、Green、Blue を入力して Apply、
+        Transfer Function Editor の Apply、jump の順に操作する。
+        Apply 後の送信済み設定と全256点が一致すれば applied=true。同じ色マップの場合も true。
+        画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
+        """
+        result = await _apply(transport, "SetColorMapControlPoints", {
+            "Index": tf_index,
+            "ControlPoints": [{"X": point.x, "R": point.red, "G": point.green, "B": point.blue} for point in points],
+        })
+        return TransferFunctionApplyResult(applied=result["Applied"])
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def list_color_map_presets() -> ListColorMapPresetsResult:

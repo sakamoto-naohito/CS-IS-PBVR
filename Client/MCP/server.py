@@ -26,7 +26,7 @@ from tools import (
     transfer_function_editor,
     volume_transform,
 )
-from transport import FileTransport
+from tool_transport import ToolTransport
 
 
 class PBVRFastMCP(FastMCP):
@@ -57,7 +57,7 @@ class PBVRFastMCP(FastMCP):
 
 logging.basicConfig(level=logging.INFO)  # MCPのstdioを保つためログは標準エラーに出す。
 mcp = PBVRFastMCP("PBVR")
-transport = FileTransport.from_environment()
+transport = ToolTransport.from_environment()
 
 main_window.register_tools(mcp, transport)
 animation_control.register_tools(mcp, transport)

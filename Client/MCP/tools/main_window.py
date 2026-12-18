@@ -1,8 +1,10 @@
 """MainWindowのMCPツール定義。"""
 from base64 import b64decode
+from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, ToolAnnotations
+from pydantic import Field
 
 from transport import FileTransport
 
@@ -10,8 +12,11 @@ from transport import FileTransport
 def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
     """MCPツールを登録する。mcp は公開先、transport は共有のファイル通信経路。"""
 
-    @mcp.tool()
-    async def get_state() -> dict:
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def get_state(
+        include_maps: Annotated[bool, Field(strict=True, description="全伝達関数の色・不透明度マップを取得")] = False,
+        include_histograms: Annotated[bool, Field(strict=True, description="全伝達関数の色・不透明度ヒストグラムを取得")] = False,
+    ) -> dict:
         """
         処理内容：クライアントのすべてのパラメータの取得を目指す。現時点では、取得に対応している項目をまとめて返す。
         LLM向け説明：現在の取得対象はカメラ、ビューポートの寸法、リピートレベル、適用済みタイムステップ、Total Particles、登録済みオブジェクトの情報など。
@@ -41,13 +46,20 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         interpolation、total_key_frames、total_animation_frames が入る。
         Preference の適用値は color_map_bar、orientation_axis、background_color、labels、font_color に入る。
         viewport.width と viewport.height は可視化スクリーンの論理ピクセル単位の実寸。
+        result.transfer_function_editor は送信済みの総数、色・不透明度の Synthesizer、全伝達関数の変数と値域を返す。
+        tf_index=0 が C1 と O1。値域の mode は "server" または "user"。未初期化など送信済み設定がない場合は全体が null。
+        include_maps=true で全関数の map を返す。色は256個の [R,G,B]（整数 0～255）、不透明度は256個の値（0～1）。
+        include_histograms=true で全関数の histogram を返す。各要素は加工前のビンの件数。
+        オプションの既定値は false で、その場合は該当キーを省略する。現在の設定に対応する受信統計が確認できない場合、
+        server_min、server_max、および要求された histogram は null。
         Particle Limit を変更した前後の粒子数は、同じタイムステップの読み込みが完了してから比較する。
         完了条件(同期)：要求に対応する成功応答を受け取り、応答に現時点で取得対象としている情報が含まれていること。
         R/W(副作用)：R
         """
 
-        # NOTE: 今後の取得候補はカラーマップ、不透明度マップ。
-        return await transport.request("GetState")
+        return await transport.request("GetState", arguments={
+            "IncludeMaps": include_maps, "IncludeHistograms": include_histograms,
+        })
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
     async def get_screenshot() -> ImageContent:

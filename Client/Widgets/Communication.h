@@ -45,6 +45,8 @@ public:
     bool supportsGlyphRefresh() const { return m_supports_glyph_refresh; }
     // 初回導通と同じソケットで、他クライアントの要求が混在しないと確認できるかを返す。
     bool canAttributeParticleHistograms() const { return m_initialized && m_particle_histogram_source_known; }
+    // サーバでの初期化が完了したかを返す。
+    bool isInitialized() const { return m_initialized; }
     explicit Communication( kvs::qt::jaea::Screen* screen, WebSocketPair* webSockets, Viz::Mode* vizMode, QWidget *parent = nullptr );
     ~Communication();
 

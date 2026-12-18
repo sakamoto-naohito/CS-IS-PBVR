@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QColorDialog>
 #include <QStringList>
+#include <array>
 
 #include "Function.h"
 #include "FunctionParser.h"
@@ -32,6 +33,11 @@ public:
     // 指定した名前のプリセットの色を返す。該当する名前がない場合は空のリストを返す。
     static QVector<QColor> presetColors( const QString& name, bool* presetsAvailable = nullptr );
     static QString presetName( const QVector<QColor>& colors );
+    enum class ExpressionError { NoError, Syntax, Undefined };
+    // RGBの3式を全点で検証し、256点のカラーマップを生成する。
+    static QVector<QColor> colorMapFromExpression( const std::array<QString, 3>& expressions, ExpressionError& error );
+    // 整数RGBの制御点を受け取り、両端を補完した256点のカラーマップを返す。
+    static QVector<QColor> colorMapFromControlPoints( QVector<QPair<float, QColor>> colorPoints );
 
 private:
     Ui::ColorMapEditor *ui;

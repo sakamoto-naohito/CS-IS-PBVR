@@ -76,6 +76,8 @@ void TransferFunctionEditor::emitLegendTransferFunctionUpdate()
 
 void TransferFunctionEditor::reset()
 {
+    m_has_last_sent = false;
+    m_statistics_revisions.clear();
     ui->numberOfTransferFunctionSpinBox->setValue( 0 );
     ui->colorSynthesizerLineEdit  ->clear();
     ui->opacitySynthesizerLineEdit->clear();
@@ -95,7 +97,13 @@ void TransferFunctionEditor::setInitialParticleHistograms(
     const auto synthesis = payload.value( QString::fromUtf8( Protocol::Key::OpacitySynthesizer ) );
     m_particle_estimate_settings_available = !uuid.isEmpty() && m_has_last_sent && synthesis.isString() &&
         payload.value( QString::fromUtf8( Protocol::Key::Data ) ).isArray();
-    m_particle_histograms = { uuid, timeStep, 0, readParticleHistograms( payload, {} ) };
+    m_particle_histograms = { uuid, timeStep, 0, readParticleHistograms( payload, {} ),
+                              payload.value( QString::fromUtf8( Protocol::Key::Data ) ).toArray(), m_statistics_revisions };
+    m_particle_histogram_requests.clear();
+    m_particle_histogram_reply = {};
+    m_particle_histogram_requested = 0;
+    m_particle_histogram_received = 0;
+    m_particle_histogram_regenerated = false;
 }
 
 // CS サーバへ送った要求と、その時点で適用済みの変数式を保持する。
@@ -103,7 +111,7 @@ void TransferFunctionEditor::recordParticleHistogramRequest(
     quint64 serial, int timeStep, const QString& uuid, const QString& requestId )
 {
     if( !m_particle_estimate_settings_available ) return;
-    ParticleHistogramRequest request{ uuid, requestId, timeStep, serial, {} };
+    ParticleHistogramRequest request{ uuid, requestId, timeStep, serial, {}, m_statistics_revisions };
     for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
         request.variables.push_back( m_last_sent_tf.at( i ).opacity.variable );
     m_particle_histogram_requests.push_back( std::move( request ) );
@@ -126,7 +134,9 @@ void TransferFunctionEditor::recordParticleHistogramReply( const QJsonObject& pa
     auto request = std::move( m_particle_histogram_requests.front() );
     m_particle_histogram_requests.pop_front();
     m_particle_histogram_reply = { request.uuid, request.timeStep, request.serial,
-                                   readParticleHistograms( payload, request.variables ) };
+                                   readParticleHistograms( payload, request.variables ),
+                                   payload.value( QString::fromUtf8( Protocol::Key::Data ) ).toArray(),
+                                   std::move( request.revisions ) };
     confirmParticleHistograms();
 }
 
@@ -605,6 +615,228 @@ TransferFunctionEditor::VariableResult TransferFunctionEditor::applyVariable(
     return sent == text ? VariableResult::Applied : VariableResult::NotApplied;
 }
 
+// MCPからApplyできる初期設定と操作権限があるか調べる。
+bool TransferFunctionEditor::canApplyMcpSettings() const
+{
+    return m_has_last_sent && m_has_legend_transfer_function && m_is_operator && ui->applyPushButton->isEnabled();
+}
+
+namespace
+{
+// 合成式の関数参照を変数式の既存検証に渡し、サーバと同じ変換で参照範囲とトークン数を確認する。
+bool validSynthesizer( QString expression, bool color, int count )
+{
+    expression.remove( QLatin1Char( ' ' ) );
+    static const QRegularExpression scalar( QStringLiteral( R"(\b(?:q[0-9]+|dq[0-9]+[xyz]|[xyzXYZ])\b)" ) );
+    static const QRegularExpression colorName( QStringLiteral( R"(\b[Cc]([1-9][0-9]*)\b)" ) );
+    static const QRegularExpression opacityName( QStringLiteral( R"(\b[Oa]([1-9][0-9]*)\b)" ) );
+    if( expression.contains( scalar ) ||
+        VariableEditor::checkExpression( QString( expression ).replace( color ? colorName : opacityName, QStringLiteral( "q\\1" ) ),
+                                         count ) != VariableEditor::ExpressionError::NoError )
+        return false;
+
+    FuncParser::ExpressionTokenizer tokenizer;
+    tokenizer.tokenizeString( expression.replace( color ? QLatin1Char( 'C' ) : QLatin1Char( 'O' ),
+                                                   color ? QLatin1Char( 'c' ) : QLatin1Char( 'a' ) ).toStdString() );
+    FuncParser::ExpressionConverter tokens;
+    tokens.convertExpToken( tokenizer.m_exp_token );
+    if( tokens.token_array.empty() || tokens.token_array.size() > 128 || tokens.token_array.back() != END ) return false;
+    int depth = 0;
+    for( std::size_t i = 0; i + 1 < tokens.token_array.size(); ++i )
+    {
+        const int operation = tokens.token_array[i];
+        if( operation == VARIABLE )
+        {
+            const int number = tokens.var_array[i] - ( color ? C1 : A1 ) + 1;
+            if( number < 1 || number > count ) return false;
+        }
+        if( operation == VALUE || operation == VARIABLE ) ++depth;
+        else if( ( operation >= PLUS && operation <= POW ) || ( operation >= SIGMOID && operation <= MAX ) )
+        {
+            if( depth < 2 ) return false;
+            --depth;
+        }
+        else if( operation != COMMA && ( operation < MINUSF || operation > RECTFUNC || depth < 1 ) ) return false;
+    }
+    return depth == 1;
+}
+
+// RGB値をJSONの3要素の整数配列に変換する。
+QVariantList rgbValues( const kvs::RGBColor& rgb )
+{
+    return { int( rgb.red() ), int( rgb.green() ), int( rgb.blue() ) };
+}
+}
+
+// 削除対象への参照を調べてからGUIと同じ方法で伝達関数の総数を変更し、送信済みの数を返す。
+TransferFunctionEditor::McpApplyResult TransferFunctionEditor::applyNumber( int number, int& sentNumber )
+{
+    if( number < numberOfTransferFunctions() &&
+        ( !validSynthesizer( QString::fromStdString( m_transfer_function->colorSynthesizer() ), true, number ) ||
+          !validSynthesizer( QString::fromStdString( m_transfer_function->opacitySynthesizer() ), false, number ) ) )
+        return McpApplyResult::InvalidExpression;
+    const auto previous = *m_transfer_function;
+    const int colorIndex = ui->colorFunctionComboBox->currentIndex();
+    const int opacityIndex = ui->opacityFunctionComboBox->currentIndex();
+    ui->numberOfTransferFunctionSpinBox->setValue( number );
+    if( !applyChanges() )
+    {
+        *m_transfer_function = previous;
+        ui->numberOfTransferFunctionSpinBox->setValue( static_cast<int>( previous.count() ) );
+        ui->colorFunctionComboBox->setCurrentIndex( colorIndex );
+        ui->opacityFunctionComboBox->setCurrentIndex( opacityIndex );
+        updateUIFromUserInput( UpdateTarget::Both );
+        updateUIFromServer( UpdateTarget::Both );
+        return McpApplyResult::SendFailed;
+    }
+    sentNumber = static_cast<int>( m_last_sent_tf.count() );
+    return sentNumber == number ? McpApplyResult::Applied : McpApplyResult::NotApplied;
+}
+
+// 対象チャンネルに式を設定してApplyし、送信済みの合成式を返す。
+TransferFunctionEditor::McpApplyResult TransferFunctionEditor::applySynthesizer(
+    RangeTarget target, const QString& expression, QString& sentExpression )
+{
+    const bool color = target == RangeTarget::Color;
+    if( !validSynthesizer( expression, color, numberOfTransferFunctions() ) ) return McpApplyResult::InvalidExpression;
+    auto* editor = color ? ui->colorSynthesizerLineEdit : ui->opacitySynthesizerLineEdit;
+    const auto previous = editor->text();
+    editor->setText( expression );
+    if( !applyChanges() )
+    {
+        editor->setText( previous );
+        return McpApplyResult::SendFailed;
+    }
+    sentExpression = QString::fromStdString( color ? m_last_sent_tf.colorSynthesizer() : m_last_sent_tf.opacitySynthesizer() );
+    return sentExpression == expression ? McpApplyResult::Applied : McpApplyResult::NotApplied;
+}
+
+// 検証済みのカラーマップをApplyし、送信済みの全RGB値が一致するか調べる。
+TransferFunctionEditor::McpApplyResult TransferFunctionEditor::applyColorMap(
+    int index, const QVector<QColor>& colors, QVector<QColor>& sentColors )
+{
+    auto& map = m_transfer_function->at( index ).color.map;
+    auto previous = std::move( map );
+    map = toStdVectorColors( colors );
+    updateUIFromUserInput( UpdateTarget::Color );
+    if( !applyChanges() )
+    {
+        map = std::move( previous );
+        updateUIFromUserInput( UpdateTarget::Color );
+        return McpApplyResult::SendFailed;
+    }
+    if( static_cast<std::size_t>( index ) >= m_last_sent_tf.count() ) return McpApplyResult::NotApplied;
+    sentColors = toQVectorColors( m_last_sent_tf.at( index ).color.map );
+    return sentColors == colors ? McpApplyResult::Applied : McpApplyResult::NotApplied;
+}
+
+// 送信済みの設定を更新し、変数または有効な集計範囲が変わった関数の統計を無効にする。
+void TransferFunctionEditor::updateSentSettings( const TransferFunction& settings )
+{
+    m_statistics_revisions.resize( settings.count() );
+    for( std::size_t i = 0; i < settings.count(); ++i )
+    {
+        const auto updateRevision = [&]( const auto& channel, const auto* previous, StatisticsRevision& revision )
+        {
+            if( !previous || channel.variable != previous->variable )
+                revision.variable = revision.histogram = ++m_statistics_revision;
+            else if( channel.rangeMode != previous->rangeMode ||
+                     ( channel.rangeMode == TransferFunction::UserRange && channel.userDefinedMinMax != previous->userDefinedMinMax ) )
+                revision.histogram = ++m_statistics_revision;
+        };
+        const auto* previous = m_has_last_sent && i < m_last_sent_tf.count() ? &m_last_sent_tf.at( i ) : nullptr;
+        updateRevision( settings.at( i ).color, previous ? &previous->color : nullptr, m_statistics_revisions[i][0] );
+        updateRevision( settings.at( i ).opacity, previous ? &previous->opacity : nullptr, m_statistics_revisions[i][1] );
+    }
+    m_last_sent_tf = settings;
+    m_has_last_sent = true;
+}
+
+// 送信済みの設定と、ボリューム、ステップ、集計条件が一致する受信統計をJSON向けの値にする。
+QVariant TransferFunctionEditor::sentSettings( bool includeMaps, bool includeHistograms, const QString& uuid, int timeStep ) const
+{
+    using namespace Protocol::Key;
+    const auto key = []( std::string_view name ) { return QString::fromUtf8( name ); };
+    if( !m_has_last_sent ) return {};
+    const auto& statistics = m_particle_histograms;
+    const bool matchingStep = !uuid.isEmpty() && statistics.uuid == uuid && statistics.timeStep == timeStep;
+    QVariantList functions;
+    for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
+    {
+        const auto entry = matchingStep && i < static_cast<std::size_t>( statistics.data.size() )
+                         ? statistics.data.at( static_cast<qsizetype>( i ) ).toObject() : QJsonObject{};
+        const auto serialize = [&]( const auto& channel, bool color, const QString& name )
+        {
+            const auto channelIndex = color ? 0 : 1;
+            const auto& revision = m_statistics_revisions[i][channelIndex];
+            const auto* received = matchingStep && i < statistics.revisions.size()
+                                 ? &statistics.revisions[i][channelIndex] : nullptr;
+            const bool validRange = received && received->variable == revision.variable;
+            const bool serverRange = channel.rangeMode == TransferFunction::ServerSide;
+            const auto min = entry.value( key( color ? ColorServerRangeMin : OpacityServerRangeMin ) );
+            const auto max = entry.value( key( color ? ColorServerRangeMax : OpacityServerRangeMax ) );
+            const bool validMinMax = validRange && min.isDouble() && max.isDouble() &&
+                                     std::isfinite( min.toDouble() ) && std::isfinite( max.toDouble() ) &&
+                                     min.toDouble() <= max.toDouble();
+            QVariantMap range{
+                { key( McpMode ), serverRange ? QStringLiteral( "server" ) : QStringLiteral( "user" ) },
+                { key( McpTransferFunctionUserMin ), channel.userDefinedMinMax.first },
+                { key( McpTransferFunctionUserMax ), channel.userDefinedMinMax.second },
+                { key( McpTransferFunctionServerMin ), validMinMax ? min.toVariant() : QVariant{} },
+                { key( McpTransferFunctionServerMax ), validMinMax ? max.toVariant() : QVariant{} }
+            };
+            QVariantMap result{
+                { key( McpTransferFunctionName ), name },
+                { key( McpTransferFunctionVariable ), QString::fromStdString( channel.variable ) },
+                { key( McpTransferFunctionRange ), range }
+            };
+            if( includeHistograms )
+            {
+                const auto mode = entry.value( key( color ? ColorRangeMode : OpacityRangeMode ) ).toInt();
+                const auto bins = entry.value( key( color ? ColorHistogram : OpacityHistogram ) ).toArray();
+                const auto sameBound = [&]( std::string_view name, double bound )
+                {
+                    const auto value = entry.value( key( name ) );
+                    return value.isDouble() && static_cast<float>( value.toDouble() ) == static_cast<float>( bound );
+                };
+                const bool validBins = validRange && received->histogram == revision.histogram &&
+                    mode == channel.rangeMode && ( serverRange ? validMinMax :
+                        sameBound( color ? ColorUserRangeMin : OpacityUserRangeMin, channel.userDefinedMinMax.first ) &&
+                        sameBound( color ? ColorUserRangeMax : OpacityUserRangeMax, channel.userDefinedMinMax.second ) ) &&
+                    !bins.isEmpty() && std::all_of( bins.begin(), bins.end(), []( const QJsonValue& value )
+                    {
+                        return value.isDouble() && value.toInteger( -1 ) >= 0;
+                    } );
+                result.insert( key( McpTransferFunctionHistogram ), validBins ? QVariant( bins.toVariantList() ) : QVariant{} );
+            }
+            return result;
+        };
+        const auto& item = m_last_sent_tf.at( i );
+        auto color = serialize( item.color, true, QStringLiteral( "C%1" ).arg( static_cast<int>( i + 1 ) ) );
+        auto opacity = serialize( item.opacity, false, QStringLiteral( "O%1" ).arg( static_cast<int>( i + 1 ) ) );
+        if( includeMaps )
+        {
+            QVariantList colorMap;
+            QVariantList opacityMap;
+            for( const auto& rgb : item.color.map ) colorMap.append( QVariant( rgbValues( rgb ) ) );
+            for( float value : item.opacity.map ) opacityMap.append( value );
+            color.insert( key( McpTransferFunctionMap ), colorMap );
+            opacity.insert( key( McpTransferFunctionMap ), opacityMap );
+        }
+        functions.append( QVariantMap{
+            { key( McpTransferFunctionIndex ), static_cast<int>( i ) },
+            { key( McpTransferFunctionColor ), color },
+            { key( McpTransferFunctionOpacity ), opacity }
+        } );
+    }
+    return QVariantMap{
+        { key( McpTransferFunctionCount ), static_cast<int>( m_last_sent_tf.count() ) },
+        { key( McpColorFunctionSynthesizer ), QString::fromStdString( m_last_sent_tf.colorSynthesizer() ) },
+        { key( McpOpacityFunctionSynthesizer ), QString::fromStdString( m_last_sent_tf.opacitySynthesizer() ) },
+        { key( McpTransferFunctions ), functions }
+    };
+}
+
 // サーバから届いたデータの成分数（変数の式に書ける q1〜qN の N）を保持する。
 void TransferFunctionEditor::onUpdateNumberOfVector( const int numberOfVector )
 {
@@ -651,11 +883,11 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
     // NOTE:初回導通時に送られてくる初期伝達関数
     if( !m_transfer_function ) { return; }
 
-    const auto kTFNumber              = QString::fromUtf8( "TFNumber" );
+    const auto kTFNumber              = QString::fromUtf8( Protocol::Key::TFNumber );
     const auto kColorSynthesizer      = QString::fromUtf8( Protocol::Key::ColorSynthesizer );
     const auto kOpacitySynthesizer    = QString::fromUtf8( Protocol::Key::OpacitySynthesizer );
     const auto kData                  = QString::fromUtf8( Protocol::Key::Data );
-    const auto kIndex                 = QString::fromUtf8( "Index" );
+    const auto kIndex                 = QString::fromUtf8( Protocol::Key::Index );
 
     const auto kColorVariable         = QString::fromUtf8( Protocol::Key::ColorVariable );
     const auto kColorRangeMode        = QString::fromUtf8( Protocol::Key::ColorRangeMode );
@@ -696,37 +928,45 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
     if( !payload.contains( kData ) || !payload.value( kData ).isArray() ) return;
     const QJsonArray tfArray = payload.value( kData ).toArray();
 
-    const int curCount = static_cast<int>( m_transfer_function->count() );
-
-    auto applyPatchToIndex = [&]( int idx, const QJsonObject& tf )
+    TransferFunction received = m_has_last_sent ? m_last_sent_tf : TransferFunction{};
+    if( payload.contains( kTFNumber ) )
     {
-        if( idx < 0 || idx >= curCount ) { return; }
+        const auto count = static_cast<std::size_t>( ui->numberOfTransferFunctionSpinBox->value() );
+        while( received.count() > count ) received.removeTransferFunction( received.count() - 1 );
+        while( received.count() < count ) received.addTransferFunction( {} );
+    }
+    if( payload.contains( kColorSynthesizer ) ) received.setColorSynthesizer( payload.value( kColorSynthesizer ).toString().toStdString() );
+    if( payload.contains( kOpacitySynthesizer ) ) received.setOpacitySynthesizer( payload.value( kOpacitySynthesizer ).toString().toStdString() );
+
+    auto applyPatchToIndex = [&]( TransferFunction& settings, int idx, const QJsonObject& tf )
+    {
+        if( idx < 0 || static_cast<std::size_t>( idx ) >= settings.count() ) { return; }
 
         // Color
         if( tf.contains( kColorVariable ) )
         {
-            m_transfer_function->at( idx ).color.variable = tf.value( kColorVariable ).toString().toUtf8().constData();
+            settings.at( idx ).color.variable = tf.value( kColorVariable ).toString().toUtf8().constData();
         }
         if( tf.contains( kColorRangeMode ) )
         {
-            m_transfer_function->at( idx ).color.rangeMode =
+            settings.at( idx ).color.rangeMode =
                 static_cast<TransferFunction::RangeMode>( tf.value( kColorRangeMode ).toInt() );
         }
         if( tf.contains( kColorUserRangeMin ) )
         {
-            m_transfer_function->at( idx ).color.userDefinedMinMax.first = tf.value( kColorUserRangeMin ).toDouble();
+            settings.at( idx ).color.userDefinedMinMax.first = tf.value( kColorUserRangeMin ).toDouble();
         }
         if( tf.contains( kColorUserRangeMax ) )
         {
-            m_transfer_function->at( idx ).color.userDefinedMinMax.second = tf.value( kColorUserRangeMax ).toDouble();
+            settings.at( idx ).color.userDefinedMinMax.second = tf.value( kColorUserRangeMax ).toDouble();
         }
         if( tf.contains( kColorServerRangeMin ) )
         {
-            m_transfer_function->at( idx ).color.serverSideMinMax.first = tf.value( kColorServerRangeMin ).toDouble();
+            settings.at( idx ).color.serverSideMinMax.first = tf.value( kColorServerRangeMin ).toDouble();
         }
         if( tf.contains( kColorServerRangeMax ) )
         {
-            m_transfer_function->at( idx ).color.serverSideMinMax.second = tf.value( kColorServerRangeMax ).toDouble();
+            settings.at( idx ).color.serverSideMinMax.second = tf.value( kColorServerRangeMax ).toDouble();
         }
         if( tf.contains( kColorMap ) && tf.value( kColorMap ).isArray() )
         {
@@ -749,7 +989,7 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
                 }
             }
 
-            m_transfer_function->at( idx ).color.map = std::move( colorMapTemp );
+            settings.at( idx ).color.map = std::move( colorMapTemp );
         }
         if( tf.contains( kColorHistogram ) && tf.value( kColorHistogram ).isArray() )
         {
@@ -763,34 +1003,34 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
                 colorHistogramTemp.push_back( hv.toInt() );
             }
 
-            m_transfer_function->at( idx ).color.histogram = std::move( colorHistogramTemp );
+            settings.at( idx ).color.histogram = std::move( colorHistogramTemp );
         }
 
         // Opacity
         if( tf.contains( kOpacityVariable ) )
         {
-            m_transfer_function->at( idx ).opacity.variable = tf.value( kOpacityVariable ).toString().toUtf8().constData();
+            settings.at( idx ).opacity.variable = tf.value( kOpacityVariable ).toString().toUtf8().constData();
         }
         if( tf.contains( kOpacityRangeMode ) )
         {
-            m_transfer_function->at( idx ).opacity.rangeMode =
+            settings.at( idx ).opacity.rangeMode =
                 static_cast<TransferFunction::RangeMode>( tf.value( kOpacityRangeMode ).toInt() );
         }
         if( tf.contains( kOpacityUserRangeMin ) )
         {
-            m_transfer_function->at( idx ).opacity.userDefinedMinMax.first = tf.value( kOpacityUserRangeMin ).toDouble();
+            settings.at( idx ).opacity.userDefinedMinMax.first = tf.value( kOpacityUserRangeMin ).toDouble();
         }
         if( tf.contains( kOpacityUserRangeMax ) )
         {
-            m_transfer_function->at( idx ).opacity.userDefinedMinMax.second = tf.value( kOpacityUserRangeMax ).toDouble();
+            settings.at( idx ).opacity.userDefinedMinMax.second = tf.value( kOpacityUserRangeMax ).toDouble();
         }
         if( tf.contains( kOpacityServerRangeMin ) )
         {
-            m_transfer_function->at( idx ).opacity.serverSideMinMax.first = tf.value( kOpacityServerRangeMin ).toDouble();
+            settings.at( idx ).opacity.serverSideMinMax.first = tf.value( kOpacityServerRangeMin ).toDouble();
         }
         if( tf.contains( kOpacityServerRangeMax ) )
         {
-            m_transfer_function->at( idx ).opacity.serverSideMinMax.second = tf.value( kOpacityServerRangeMax ).toDouble();
+            settings.at( idx ).opacity.serverSideMinMax.second = tf.value( kOpacityServerRangeMax ).toDouble();
         }
         if( tf.contains( kOpacityMap ) && tf.value( kOpacityMap ).isArray() )
         {
@@ -804,7 +1044,7 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
                 opacityMapTemp.push_back( static_cast<float>( ov.toDouble() ) );
             }
 
-            m_transfer_function->at( idx ).opacity.map = std::move( opacityMapTemp );
+            settings.at( idx ).opacity.map = std::move( opacityMapTemp );
         }
         if( tf.contains( kOpacityHistogram ) && tf.value( kOpacityHistogram ).isArray() )
         {
@@ -818,7 +1058,7 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
                 opacityHistogramTemp.push_back( hv.toInt() );
             }
 
-            m_transfer_function->at( idx ).opacity.histogram = std::move( opacityHistogramTemp );
+            settings.at( idx ).opacity.histogram = std::move( opacityHistogramTemp );
         }
     };
 
@@ -835,11 +1075,11 @@ void TransferFunctionEditor::onReceiveTransferFunctionParameter( const QJsonObje
             idx = tf.value( kIndex ).toInt();
         }
 
-        applyPatchToIndex( idx, tf );
+        applyPatchToIndex( *m_transfer_function, idx, tf );
+        applyPatchToIndex( received, idx, tf );
     }
 
-    m_last_sent_tf  = *m_transfer_function;
-    m_has_last_sent = true;
+    updateSentSettings( received );
     m_legend_transfer_function = *m_transfer_function;
     m_has_legend_transfer_function = true;
 
@@ -1530,15 +1770,19 @@ void TransferFunctionEditor::onImport()
 
 void TransferFunctionEditor::onApply()
 {
-    if( !m_web_sockets->isConnected() ) { return; }
-    if( !m_transfer_function ) return;
+    applyChanges();
+}
+
+// GUIとMCPで共用するApply。差分がないか、送信できた場合はtrueを返す。
+bool TransferFunctionEditor::applyChanges()
+{
+    if( !m_web_sockets->isConnected() || !m_transfer_function ) return false;
 
     if( !m_has_last_sent )
     {
-        m_last_sent_tf   = *m_transfer_function;
-        m_has_last_sent  = true;
         // NOTE:初回接続時にもし差分がなかった場合の処理
         // 未実装です、必要になる場面はないかもしれません。
+        return false;
     }
 
     auto nearlyEqual = []( double a, double b )
@@ -1578,7 +1822,7 @@ void TransferFunctionEditor::onApply()
 
     if( curCount != prevCount )
     {
-        transferFunctionParameter["TFNumber"] = curCount;
+        transferFunctionParameter[QString::fromUtf8( Protocol::Key::TFNumber )] = curCount;
     }
 
     // Synthesizer 差分
@@ -1594,16 +1838,18 @@ void TransferFunctionEditor::onApply()
         transferFunctionParameter[QString::fromUtf8( Protocol::Key::OpacitySynthesizer )] = curOpacitySynth;
 
     QJsonArray patches;
+    TransferFunction sentSettings = *m_transfer_function;
 
     for( int i = 0; i < curCount; ++i )
     {
         QJsonObject patch;
-        patch["Index"] = i;
+        patch[QString::fromUtf8( Protocol::Key::Index )] = i;
 
         const bool full = ( i >= prevCount );
 
         const auto& curItem = m_transfer_function->at( i );
         const auto* prevItem = full ? nullptr : &m_last_sent_tf.at( i );
+        auto& sentItem = sentSettings.at( i );
 
         const QString kColorVariable      = QString::fromUtf8( Protocol::Key::ColorVariable );
         const QString kColorRangeMode     = QString::fromUtf8( Protocol::Key::ColorRangeMode );
@@ -1626,9 +1872,13 @@ void TransferFunctionEditor::onApply()
 
         if( full || !nearlyEqual( curItem.color.userDefinedMinMax.first, prevItem->color.userDefinedMinMax.first ) )
             patch[kColorUserRangeMin] = curItem.color.userDefinedMinMax.first;
+        else
+            sentItem.color.userDefinedMinMax.first = prevItem->color.userDefinedMinMax.first;
 
         if( full || !nearlyEqual( curItem.color.userDefinedMinMax.second, prevItem->color.userDefinedMinMax.second ) )
             patch[kColorUserRangeMax] = curItem.color.userDefinedMinMax.second;
+        else
+            sentItem.color.userDefinedMinMax.second = prevItem->color.userDefinedMinMax.second;
 
         // ColorMap(Range変更では送らない)
         if( full || !sameColorMap(curItem.color.map, prevItem->color.map) )
@@ -1655,9 +1905,13 @@ void TransferFunctionEditor::onApply()
 
         if( full || !nearlyEqual( curItem.opacity.userDefinedMinMax.first, prevItem->opacity.userDefinedMinMax.first ) )
             patch[kOpacityUserRangeMin] = curItem.opacity.userDefinedMinMax.first;
+        else
+            sentItem.opacity.userDefinedMinMax.first = prevItem->opacity.userDefinedMinMax.first;
 
         if( full || !nearlyEqual( curItem.opacity.userDefinedMinMax.second, prevItem->opacity.userDefinedMinMax.second ) )
             patch[kOpacityUserRangeMax] = curItem.opacity.userDefinedMinMax.second;
+        else
+            sentItem.opacity.userDefinedMinMax.second = prevItem->opacity.userDefinedMinMax.second;
 
         // OpacityMap(Range変更では送らない)
         if( full || !sameOpacityMap(curItem.opacity.map, prevItem->opacity.map) )
@@ -1667,6 +1921,10 @@ void TransferFunctionEditor::onApply()
             for( float v : omap ) opacityArray.append( v );
             patch[kOpacityMap] = opacityArray;
         }
+        else
+        {
+            sentItem.opacity.map = prevItem->opacity.map;
+        }
 
         if( patch.keys().size() > 1 )
             patches.append( patch );
@@ -1674,26 +1932,26 @@ void TransferFunctionEditor::onApply()
 
     const bool hasAnyPatch = !patches.isEmpty();
     const bool hasMeta =
-        transferFunctionParameter.contains("TFNumber") ||
+        transferFunctionParameter.contains( QString::fromUtf8( Protocol::Key::TFNumber ) ) ||
         transferFunctionParameter.contains(QString::fromUtf8(Protocol::Key::ColorSynthesizer)) ||
         transferFunctionParameter.contains(QString::fromUtf8(Protocol::Key::OpacitySynthesizer));
 
     if( !hasAnyPatch && !hasMeta )
     {
         // NOTE:変更がない
-        return;
+        return true;
     }
 
     transferFunctionParameter[QString::fromUtf8( Protocol::Key::Data )] = patches;
 
     const auto sent = m_web_sockets->text()->sendTextMessage(
         QJsonDocument( transferFunctionParameter ).toJson( QJsonDocument::Compact ) );
-    if( sent <= 0 ) m_particle_estimate_settings_available = false;
+    if( sent <= 0 ) return false;
 
     // NOTE:最終送信内容の更新
-    m_last_sent_tf  = *m_transfer_function;
-    m_has_last_sent = true;
+    updateSentSettings( sentSettings );
 
     emit transferFunctionUpdate();
     // qDebug().noquote() << "[TransferFunctionEditor::onApply] diff(pretty):\n" << QJsonDocument( transferFunctionParameter ).toJson( QJsonDocument::Indented );
+    return true;
 }

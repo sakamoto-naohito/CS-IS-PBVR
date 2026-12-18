@@ -1,6 +1,12 @@
 #include "ColorMapEditor.h"
 #include "ui_ColorMapEditor.h"
 
+#include <QRegularExpression>
+#include <algorithm>
+#include <cerrno>
+#include <cfenv>
+#include <cmath>
+
 // Preset タブとプリセット名の取得で共用する、色マップ定義のリソースパス。
 static constexpr char k_default_color_map_path[] = ":/Resources/json/DefaultColorMap.json";
 
@@ -285,6 +291,59 @@ void ColorMapEditor::onDrawingColorDoubleClicked()
     raise();
 }
 
+// Color Map Editorと同じパーサーでRGBの3式を評価し、正常な全256点を整数RGBに変換する。
+QVector<QColor> ColorMapEditor::colorMapFromExpression(
+    const std::array<QString, 3>& expressions, ExpressionError& error )
+{
+    static const QRegularExpression allowed( QStringLiteral(
+        R"(\A(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|sin|cos|tan|sqrt|log|exp|x|[ +*/^()\-])+\z)" ) );
+    error = ExpressionError::Syntax;
+    char name[] = "x";
+    FuncParser::Variable variable;
+    variable.tag( name );
+    FuncParser::Variables variables;
+    variables.push_back( variable );
+    std::array<FuncParser::Function, 3> functions;
+    for( std::size_t i = 0; i < functions.size(); ++i )
+    {
+        if( expressions[i].size() > 500 || !allowed.match( expressions[i] ).hasMatch() ) return {};
+        auto expression = expressions[i].toStdString();
+        FuncParser::FunctionParser parser( expression, static_cast<int>( expression.size() ) + 1 );
+        errno = 0;
+        if( parser.express( functions[i], variables ) != FuncParser::FunctionParser::ERR_NONE ) return {};
+        if( errno == ERANGE )
+        {
+            error = ExpressionError::Undefined;
+            return {};
+        }
+    }
+
+    error = ExpressionError::Undefined;
+    QVector<QColor> colors;
+    colors.reserve( 256 );
+    std::fenv_t environment;
+    if( std::feholdexcept( &environment ) != 0 ) return {};
+    for( int i = 0; i < 256; ++i )
+    {
+        variable = static_cast<double>( i ) / 255;
+        std::array<int, 3> rgb{};
+        for( std::size_t channel = 0; channel < functions.size(); ++channel )
+        {
+            const double value = functions[channel].eval();
+            if( !std::isfinite( value ) || std::fetestexcept( FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW ) )
+            {
+                std::fesetenv( &environment );
+                return {};
+            }
+            rgb[channel] = static_cast<int>( std::clamp( value, 0.0, 1.0 ) * 255 );
+        }
+        colors.append( QColor( rgb[0], rgb[1], rgb[2] ) );
+    }
+    std::fesetenv( &environment );
+    error = ExpressionError::NoError;
+    return colors;
+}
+
 void ColorMapEditor::onExpressionChanged()
 {
     // RGB関数の式を取得
@@ -368,7 +427,6 @@ void ColorMapEditor::onNumberOfControlPointsChanged( int value )
 
 void ColorMapEditor::onControlPointChanged()
 {
-    const int width = 256;
     QVector<QPair<float, QColor>> colorPoints;
 
     for( int i = 0; i < ui->controlPointsTableWidget->rowCount(); i++ )
@@ -420,6 +478,18 @@ void ColorMapEditor::onControlPointChanged()
         }
     }
 
+    const auto colorMap = colorMapFromControlPoints( colorPoints );
+    if( !colorMap.isEmpty() )
+    {
+        // カラーマップをUIやColorMapWidgetに反映
+        ui->colorMapPalette->setColors( colorMap );
+    }
+}
+
+// 制御点を位置順に並べ、既存の区分線形補間で256点の色を生成する。制御点が空なら空の配列を返す。
+QVector<QColor> ColorMapEditor::colorMapFromControlPoints( QVector<QPair<float, QColor>> colorPoints )
+{
+    const int width = 256;
     // 色の補間を行って QVector<QColor> に変換
     if( !colorPoints.isEmpty() )
     {
@@ -472,7 +542,7 @@ void ColorMapEditor::onControlPointChanged()
             colorMap.append( interpolatedColor );
         }
 
-        // カラーマップをUIやColorMapWidgetに反映
-        ui->colorMapPalette->setColors( colorMap );
+        return colorMap;
     }
+    return {};
 }
