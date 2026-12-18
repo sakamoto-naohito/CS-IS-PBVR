@@ -11,6 +11,15 @@ kvs::qt::jaea::Screen::Screen( kvs::qt::Application* application, QWidget* paren
     // setFocusPolicy( Qt::NoFocus );
 }
 
+#if !defined( OPENXR_SCREEN ) && defined( KVS_QT_QOPENGL_ENABLED )
+// 描画に使うシーンの状態を、可視化処理が始まる直前に通知する。
+void kvs::qt::jaea::Screen::paintEvent()
+{
+    emit framePainting();
+    kvs::qt::Screen::paintEvent();
+}
+#endif
+
 void kvs::qt::jaea::Screen::keyPressEvent( kvs::KeyEvent* event )
 {
     switch( event->key() )

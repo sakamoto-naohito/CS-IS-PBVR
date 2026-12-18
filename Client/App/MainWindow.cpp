@@ -240,6 +240,24 @@ MainWindow::MainWindow( kvs::qt::Application& app, QWidget *parent )
     initializeTransferFunctionEditor();
     initializeVolumeTransform();
 
+#if !defined( OPENXR_SCREEN ) && defined( KVS_QT_QOPENGL_ENABLED )
+    connect( m_screen, &kvs::qt::jaea::Screen::framePainting, this, [this]() {
+        m_frame_pending = true;
+        m_pending_frame_data = m_communication->canAttributeParticleHistograms() ?
+            m_object_editor->displayedParticleData() : QVariantMap{};
+    } );
+    connect( m_screen, &QOpenGLWidget::frameSwapped, this, [this]() {
+        if( !m_frame_pending ) return;
+        m_frame_pending = false;
+        ++m_frame_id;
+        m_displayed_frame_data = m_pending_frame_data;
+    } );
+    connect( m_object_editor, &ObjectEditor::allDataRemoved, this, [this]() {
+        m_pending_frame_data.clear();
+        m_displayed_frame_data.clear();
+    } );
+#endif
+
     this->show();
 
     // NOTE:描画リソース(Shader/Font)の初期化
@@ -388,7 +406,11 @@ void MainWindow::initializeMCP()
              } );
     connect( m_time_step_control_tool_bar, &TimeStepControlToolBar::dataRequestCompleted, this,
              [this]( int timeStep ) {
-                 finishMCPPlayBackControlToolBarOperation( { { QString::fromUtf8( Protocol::Key::TimeStep ), timeStep } } );
+                 QVariantMap result;
+                 if( m_mcp_play_back_control_button == QStringLiteral( "jump" ) )
+                     result = m_object_editor->completedParticleRequest();
+                 result.insert( QString::fromUtf8( Protocol::Key::TimeStep ), timeStep );
+                 finishMCPPlayBackControlToolBarOperation( result );
              } );
     connect( m_object_editor, &ObjectEditor::dataRequestDiscarded, this, [this]() {
         finishMCPPlayBackControlToolBarOperation( {}, "data_request_discarded", "The time step data request was discarded." );
@@ -468,6 +490,7 @@ const QHash<QString, MainWindow::MCPCommandHandler>& MainWindow::mcpCommandHandl
 {
     static const QHash<QString, MCPCommandHandler> handlers{
         { QString::fromUtf8( Protocol::Events::McpGetState ), &MainWindow::handleMCPGetState },
+        { QString::fromUtf8( Protocol::Events::McpGetCapabilities ), &MainWindow::handleMCPGetCapabilities },
         { QString::fromUtf8( Protocol::Events::McpSetGlyphParameter ), &MainWindow::handleMCPSetGlyphParameter },
         { QString::fromUtf8( Protocol::Events::McpGetPlotOverLineResult ), &MainWindow::handleMCPGetPlotOverLineResult },
         { QString::fromUtf8( Protocol::Events::McpSetPlotOverLinePoints ), &MainWindow::handleMCPSetPlotOverLinePoints },
@@ -529,6 +552,27 @@ const QHash<QString, MainWindow::MCPCommandHandler>& MainWindow::mcpCommandHandl
         { QString::fromUtf8( Protocol::Events::McpOperatePlayBackControlToolBar ), &MainWindow::handleMCPOperatePlayBackControlToolBar }
     };
     return handlers;
+}
+
+// ファイル通信の受付表と、コマンド名だけでは判別できない対応機能を返す。
+MainWindow::MCPCommandResult MainWindow::handleMCPGetCapabilities( const QString&, const QJsonObject& )
+{
+    QStringList commands = mcpCommandHandlers().keys();
+    commands.sort();
+    const QVariantMap features{
+        { QString::fromUtf8( Protocol::Key::McpIncludeMaps ), true },
+        { QString::fromUtf8( Protocol::Key::McpIncludeHistograms ), true },
+        { QString::fromUtf8( Protocol::Key::McpUseTransferFunctionFile ), true },
+#if defined( KVS_QT_QOPENGL_ENABLED )
+        { QString::fromUtf8( Protocol::Key::McpTransferFunctionTracking ), true }
+#else
+        { QString::fromUtf8( Protocol::Key::McpTransferFunctionTracking ), false }
+#endif
+    };
+    return { {
+        { QString::fromUtf8( Protocol::Key::McpSupportedCommands ), commands },
+        { QString::fromUtf8( Protocol::Key::McpFeatures ), features }
+    }, {}, {} };
 }
 
 // コマンド名と引数を受け取り、GUIスレッドで処理し、要求IDとともに結果を通知する。
@@ -710,6 +754,24 @@ MainWindow::MCPCommandResult MainWindow::handleMCPGetState( const QString&, cons
         transferFunction = m_transfer_function_editor->sentSettings( maps.toBool(), histograms.toBool(), uuid, timeStep );
     }
     result.insert( QString::fromUtf8( Protocol::Key::McpTransferFunctionEditor ), transferFunction );
+    QVariant displayedFrame;
+    if( m_frame_id )
+    {
+        using namespace Protocol::Key;
+        const auto volume = m_communication->canAttributeParticleHistograms() ?
+            m_object_editor->particleEstimateVolume() : std::nullopt;
+        const auto uuid = m_displayed_frame_data.value( QString::fromUtf8( McpVolumeUuid ) );
+        const auto data = volume && uuid.toString() == QString::fromStdString( volume->uuid ) ?
+            m_displayed_frame_data : QVariantMap{};
+        displayedFrame = QVariantMap{
+            { QString::fromUtf8( McpFrameId ), QVariant::fromValue( m_frame_id ) },
+            { QString::fromUtf8( McpDataRequestId ), data.value( QString::fromUtf8( McpDataRequestId ) ) },
+            { QString::fromUtf8( McpSentRevision ), data.value( QString::fromUtf8( McpSentRevision ) ) },
+            { QString::fromUtf8( TimeStep ), data.value( QString::fromUtf8( TimeStep ) ) },
+            { QString::fromUtf8( McpVolumeUuid ), data.value( QString::fromUtf8( McpVolumeUuid ) ) }
+        };
+    }
+    result.insert( QString::fromUtf8( Protocol::Key::McpDisplayedFrame ), displayedFrame );
     return { result, {}, {} };
 }
 
@@ -967,7 +1029,9 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetTransferFunctionNumber( con
         return { {}, "invalid_arguments", "The edited synthesizers must be valid for the requested count. Remove any references to functions being deleted before reducing the count." };
     if( applied == Result::SendFailed )
         return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
-    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied }, { numberKey, sentNumber } }, {}, {} };
+    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+               { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
+               { numberKey, sentNumber } }, {}, {} };
 }
 
 // 色の合成式を検証してApplyし、送信済みの式と比較する。
@@ -1001,7 +1065,9 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSynthesizer( const QJsonObject
             "Invalid opacity synthesizer expression. Use existing opacity functions O1 through O[N]." };
     if( applied == Result::SendFailed )
         return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
-    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied }, { expressionKey, sentExpression } }, {}, {} };
+    return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+               { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
+               { expressionKey, sentExpression } }, {}, {} };
 }
 
 // RGBの3式を評価し、全点が有効な場合にカラーマップを適用する。
@@ -1070,7 +1136,8 @@ MainWindow::MCPCommandResult MainWindow::applyMCPColorMap( int index, const QVec
     const auto applied = m_transfer_function_editor->applyColorMap( index, colors, sent );
     if( applied == Result::SendFailed )
         return { {}, "transfer_function_apply_failed", "Could not send the Transfer Function Editor Apply." };
-    QVariantMap result{ { QString::fromUtf8( McpApplied ), applied == Result::Applied } };
+    QVariantMap result{ { QString::fromUtf8( McpApplied ), applied == Result::Applied },
+                        { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) } };
     if( includeSamples )
     {
         if( sent.size() != TransferFunctionFile::Resolution )
@@ -1116,7 +1183,8 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetColorMapPreset( const QStri
         return { {}, "invalid_arguments", "Unknown color map preset. Use list_color_map_presets to get the valid names." };
     case Result::Applied:
     case Result::NotApplied:
-        return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied } }, {}, {} };
+        return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+                   { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) } }, {}, {} };
     }
     Q_UNREACHABLE();
 }
@@ -1170,6 +1238,7 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetOpacityMapExpression( const
     case Result::Applied:
     case Result::NotApplied:
         return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+                   { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
                    { QString::fromUtf8( Protocol::Key::McpMinOpacity ), minOpacity },
                    { QString::fromUtf8( Protocol::Key::McpMaxOpacity ), maxOpacity } }, {}, {} };
     }
@@ -1220,6 +1289,7 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetOpacityMapControlPoints( co
     case Result::Applied:
     case Result::NotApplied:
         return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+                   { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
                    { QString::fromUtf8( Protocol::Key::McpMinOpacity ), minOpacity },
                    { QString::fromUtf8( Protocol::Key::McpMaxOpacity ), maxOpacity } }, {}, {} };
     }
@@ -1273,6 +1343,7 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetTransferFunctionRange( cons
     case Result::Applied:
     case Result::NotApplied:
         return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+                   { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
                    { modeKey, static_cast<int>( state.mode ) },
                    { userMinKey, state.userMin },
                    { userMaxKey, state.userMax },
@@ -1359,6 +1430,7 @@ MainWindow::MCPCommandResult MainWindow::handleMCPSetTransferFunctionVariable( c
     case Result::Applied:
     case Result::NotApplied:
         return { { { QString::fromUtf8( Protocol::Key::McpApplied ), applied == Result::Applied },
+                   { QString::fromUtf8( Protocol::Key::McpSentRevision ), QVariant::fromValue( m_transfer_function_editor->sentRevision() ) },
                    { variableKey, sentVariable } }, {}, {} };
     }
     Q_UNREACHABLE();
@@ -2015,14 +2087,20 @@ MainWindow::MCPCommandResult MainWindow::handleMCPInitialize( const QString& req
     const auto samplingValue = arguments.value( QString::fromUtf8( Protocol::Key::SamplingType ) );
     const auto volumePath = arguments.value( QString::fromUtf8( Protocol::Key::VolumeDataFilePath ) );
     const auto transferFunctionPath = arguments.value( QString::fromUtf8( Protocol::Key::TransferFunctionFilePath ) );
+    const auto useTransferFunctionFile = arguments.value( QString::fromUtf8( Protocol::Key::McpUseTransferFunctionFile ) );
     const auto camConnectivityPath = arguments.value( QString::fromUtf8( Protocol::Key::CamConnectivityFilePath ) );
     const auto slacModePattern = arguments.value( QString::fromUtf8( Protocol::Key::SlacModeFilePattern ) );
     if( !volumePath.isUndefined() && ( !volumePath.isString() || volumePath.toString().trimmed().isEmpty() ) )
         return { {}, "invalid_arguments", "Specify a non-empty volume_data_file_path or omit it to use the Communication setting." };
 
-    if( !transferFunctionPath.isUndefined() &&
+    if( !transferFunctionPath.isUndefined() && !transferFunctionPath.isNull() &&
         ( !transferFunctionPath.isString() || transferFunctionPath.toString().trimmed().isEmpty() ) )
         return { {}, "invalid_arguments", "Specify a non-empty transfer_function_file_path or omit it." };
+
+    if( !useTransferFunctionFile.isUndefined() && !useTransferFunctionFile.isNull() && !useTransferFunctionFile.isBool() )
+        return { {}, "invalid_arguments", "use_transfer_function_file must be a boolean or null." };
+    if( useTransferFunctionFile.isBool() && !useTransferFunctionFile.toBool() && transferFunctionPath.isString() )
+        return { {}, "invalid_arguments", "Omit transfer_function_file_path when use_transfer_function_file is false." };
 
     if( !camConnectivityPath.isUndefined() &&
         ( !camConnectivityPath.isString() || camConnectivityPath.toString().trimmed().isEmpty() ) )
@@ -2033,7 +2111,8 @@ MainWindow::MCPCommandResult MainWindow::handleMCPInitialize( const QString& req
         return { {}, "invalid_arguments", "Specify a non-empty slac_mode_file_pattern or omit it." };
 
     const int knownArguments = !volumePath.isUndefined() + !modeValue.isUndefined() + !samplingValue.isUndefined() +
-                               !transferFunctionPath.isUndefined() + !camConnectivityPath.isUndefined() + !slacModePattern.isUndefined();
+                               !transferFunctionPath.isUndefined() + !camConnectivityPath.isUndefined() +
+                               !slacModePattern.isUndefined() + !useTransferFunctionFile.isUndefined();
     if( arguments.size() != knownArguments )
         return { {}, "invalid_arguments", "Initialize received an unknown argument." };
 
@@ -2050,8 +2129,10 @@ MainWindow::MCPCommandResult MainWindow::handleMCPInitialize( const QString& req
     else if( !samplingValue.isUndefined() )
         return { {}, "invalid_arguments", "sampling_type must be Uniform, Metropolis, or Rejection." };
 
+    std::optional<bool> useFile;
+    if( useTransferFunctionFile.isBool() ) useFile = useTransferFunctionFile.toBool();
     m_communication->initializeFromMCP( requestId, mode, sampling, volumePath.toString(),
-                                       transferFunctionPath.toString(), camConnectivityPath.toString(), slacModePattern.toString() );
+                                       transferFunctionPath.toString(), camConnectivityPath.toString(), slacModePattern.toString(), useFile );
     MCPCommandResult response;
     response.deferred = true;
     return response;
@@ -2526,6 +2607,7 @@ void MainWindow::initializeCommunication()
             } );
         connect( m_object_editor, &ObjectEditor::particleHistogramRequested, this,
             [this]( quint64 serial, int timeStep, const QString& uuid, const QString& requestId ) {
+                m_object_editor->setParticleRequestRevision( m_transfer_function_editor->sentRevision() );
                 if( m_communication->canAttributeParticleHistograms() )
                     m_transfer_function_editor->recordParticleHistogramRequest( serial, timeStep, uuid, requestId );
             } );

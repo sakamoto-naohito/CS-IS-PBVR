@@ -34,6 +34,37 @@ std::optional<ObjectInfoExtractor::ObjectInfo> ObjectEditor::particleEstimateVol
     return volume;
 }
 
+// 取り込みを確認できた CS 要求の ID と、発行時に記録した設定版を返す。
+QVariantMap ObjectEditor::completedParticleRequest() const
+{
+    using namespace Protocol::Key;
+    const bool matched = m_cs_request_serial != 0 && m_cs_request_serial == m_request_serial &&
+                         m_cs_received_serial == m_request_serial && m_request_generation == m_data_generation;
+    return {
+        { QString::fromUtf8( McpDataRequestId ), matched ? QVariant::fromValue( m_request_serial ) : QVariant{} },
+        { QString::fromUtf8( McpSentRevision ), matched && m_cs_request_revision ?
+            QVariant::fromValue( m_cs_request_revision ) : QVariant{} }
+    };
+}
+
+// 取り込み途中のオブジェクトを避け、シーン側の表示対象に対応するデータを返す。
+QVariantMap ObjectEditor::displayedParticleData() const
+{
+    using namespace Protocol::Key;
+    const auto volume = particleEstimateVolume();
+    if( !volume || volume->objectID.first < 0 ) return {};
+    const auto* object = m_screen->scene()->objectManager()->object( volume->objectID.first );
+    const int step = m_registered_time_steps.value( volume->objectID.first, -1 );
+    if( !object || !object->isVisible() || step < 0 ) return {};
+    const auto uuid = QString::fromStdString( volume->uuid );
+    const auto uuidKey = QString::fromUtf8( McpVolumeUuid );
+    const auto stepKey = QString::fromUtf8( TimeStep );
+    if( object == volume->object && m_cs_particle_source.value( uuidKey ).toString() == uuid &&
+        m_cs_particle_source.value( stepKey ).toInt() == step )
+        return m_cs_particle_source;
+    return { { uuidKey, uuid }, { stepKey, step } };
+}
+
 QVariantList ObjectEditor::mcpObjects() const
 {
     Q_ASSERT( QThread::currentThread() == thread() );
@@ -477,7 +508,7 @@ void ObjectEditor::unpackServerData( const QByteArray& binary )
     }
     if( m_model->rowCount() == 0 ) return;
 
-    const auto estimateVolume = m_pending_request_time_step >= 0 ? particleEstimateVolume() : std::nullopt;
+    const auto estimateVolume = particleEstimateVolume();
 
     // 送信されてきたUUIDを記録する
     std::unordered_set<std::string> receivedUUIDs;
@@ -974,25 +1005,39 @@ void ObjectEditor::unpackServerData( const QByteArray& binary )
         }
     }
 
-    if( m_pending_request_time_step >= 0 )
+    if( estimateVolume && receivedUUIDs.count( estimateVolume->uuid ) )
     {
-        if( estimateVolume && offset == static_cast<std::size_t>( binary.size() ) )
+        using namespace Protocol::Key;
+        const auto volume = particleEstimateVolume();
+        const auto uuid = QString::fromStdString( estimateVolume->uuid );
+        const bool matched = m_pending_request_time_step >= 0 && m_cs_request_serial == m_request_serial &&
+            m_cs_requested_volume == uuid && offset == static_cast<std::size_t>( binary.size() ) &&
+            volume && volume->uuid == estimateVolume->uuid && volume->object;
+        const bool sameDataStep = matched && estimateVolume->object &&
+            estimateVolume->currentImportedTimeStep == volume->currentImportedTimeStep;
+        if( matched )
         {
-            const auto volume = particleEstimateVolume();
-            if( volume && volume->uuid == estimateVolume->uuid )
+            m_cs_received_serial = m_request_serial;
+            // 取り消した要求がサーバ側で完了した可能性があれば、古い取り込み状態を基準にしない。
+            const bool regenerated = volume->currentImportedTimeStep == timeStep &&
+                ( m_cs_request_forces_replacement || ( m_cs_previous_data_known && !sameDataStep ) );
+            if( regenerated && m_cs_request_revision )
             {
-                m_cs_received_serial = m_request_serial;
-                if( volume->object && receivedUUIDs.count( volume->uuid ) && volume->currentImportedTimeStep == timeStep )
-                {
-                    // 取り消した要求がサーバ側で完了した可能性があれば、古い取り込み状態を基準にしない。
-                    const bool regenerated = m_cs_request_forces_replacement || ( m_cs_previous_data_known &&
-                        ( !estimateVolume->object || estimateVolume->currentImportedTimeStep != timeStep ) );
-                    emit particleHistogramDataReceived( m_request_serial, regenerated );
-                }
+                m_cs_particle_source = completedParticleRequest();
+                m_cs_particle_source.insert( QString::fromUtf8( McpVolumeUuid ), uuid );
+                m_cs_particle_source.insert( QString::fromUtf8( TimeStep ), timeStep );
             }
+            else if( !sameDataStep || !m_cs_previous_data_known || regenerated )
+                m_cs_particle_source.clear();
+            emit particleHistogramDataReceived( m_request_serial, regenerated );
         }
-        completeServerDataRequest( timeStep );
+        else
+        {
+            m_cs_particle_source.clear();
+            m_cs_received_serial = 0;
+        }
     }
+    if( m_pending_request_time_step >= 0 ) completeServerDataRequest( timeStep );
     else if( !receivedUUIDs.empty() ) dataRequestComplete( timeStep, true, false, true );
 }
 
@@ -1997,6 +2042,7 @@ void ObjectEditor::requestServerDataAt( const int requestTimeStep )
         m_cs_previous_data_known = uuid != m_cs_requested_volume || m_cs_request_serial == m_cs_received_serial;
         m_cs_requested_volume = uuid;
         m_cs_request_serial = m_request_serial;
+        m_cs_request_revision = 0;
         m_cs_request_forces_replacement = !uuid.isEmpty() && m_cs_volume_replace_queued == uuid;
         if( m_cs_request_forces_replacement ) m_cs_volume_replace_queued.clear();
         emit particleHistogramRequested( m_request_serial, requestTimeStep, uuid, m_glyph_refresh_request_id );
@@ -2093,6 +2139,7 @@ void ObjectEditor::completeServerDataRequest( const int requestTimeStep )
 void ObjectEditor::invalidateDataRequests()
 {
     ++m_data_generation;
+    m_cs_particle_source.clear();
     m_scene_time_step = -1;
     m_registered_time_steps.clear();
     m_server_polygon_colors_to_confirm.clear();
@@ -2577,6 +2624,8 @@ bool ObjectEditor::removeObjectRow( const int row, const bool applyFocus, const 
         ++m_data_generation;
     if( !m_model->removeRow( row ) ) return false;
     m_cs_volumes_with_bounds.remove( uuid );
+    if( m_cs_particle_source.value( QString::fromUtf8( Protocol::Key::McpVolumeUuid ) ).toString() == uuid )
+        m_cs_particle_source.clear();
     if( m_cs_volume_replace_queued == uuid ) m_cs_volume_replace_queued.clear();
     if( m_mcp_object_color_uuid == uuid )
         finishMCPObjectColor( { {}, "object_not_found", "The ObjectEditor object was removed." } );

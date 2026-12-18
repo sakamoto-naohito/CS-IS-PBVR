@@ -59,6 +59,12 @@ _TRANSFER_FUNCTION_CHANNEL = {
     }),
 }
 _COLOR = {"Color": "color"}
+_PARTICLE_SOURCE = {
+    "DataRequestId": "data_request_id",
+    "SentRevision": "sent_revision",
+    "TimeStep": "time_step",
+    "VolumeUuid": "volume_uuid",
+}
 
 _STATE = {
     "UserID": "user_id",
@@ -107,7 +113,10 @@ _STATE = {
     "ColorMapBar": ("color_map_bar", _COLOR_MAP_BAR),
     "OrientationAxis": ("orientation_axis", _ORIENTATION_AXIS),
     "Labels": ("labels", _FPS),
+    "DisplayedFrame": ("displayed_frame", {"FrameId": "frame_id", **_PARTICLE_SOURCE}),
     "TransferFunctionEditor": ("transfer_function_editor", {
+        "SentRevision": "sent_revision",
+        "StatisticsSource": ("statistics_source", _PARTICLE_SOURCE),
         "Number": "number",
         "ColorFunctionSynthesizer": "color_function_synthesizer",
         "OpacityFunctionSynthesizer": "opacity_function_synthesizer",
@@ -121,6 +130,15 @@ _STATE = {
 
 _RESULT_FIELDS = {
     "GetState": _STATE,
+    "GetCapabilities": {
+        "SupportedCommands": "supported_commands",
+        "Features": ("features", {
+            "IncludeMaps": "include_maps",
+            "IncludeHistograms": "include_histograms",
+            "UseTransferFunctionFile": "use_transfer_function_file",
+            "TransferFunctionTracking": "transfer_function_tracking",
+        }),
+    },
     "SetGlyphParameter": {"Glyph": ("glyph", _GLYPH)},
     "GetPlotOverLineResult": {
         "HasResult": "has_result",

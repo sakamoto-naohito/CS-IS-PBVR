@@ -17,6 +17,8 @@ class OperatePlayBackControlToolBarResult(TypedDict):
     button: PlayBackControlToolBarButton
     time_step: NotRequired[int]
     checked: NotRequired[bool]
+    data_request_id: NotRequired[int | None]
+    sent_revision: NotRequired[int | None]
 
 
 def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
@@ -32,7 +34,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
           first / last は Min 欄 / Max 欄に設定されたタイムステップを表示する。
           previous / next は Next Time Step を基準に 1 ステップ戻る / 進む。
           初回表示前の previous / next は Next Time Step に設定されたステップを表示する。
-          jump は Next Time Step に設定されたステップを表示する。initialize 後の初回表示にも使える。
+          jump は Next Time Step に設定されたステップのデータを取り込む。initialize 後の初回表示にも使える。
+          対応するクライアントでは data_request_id と要求時点の sent_revision を返す。取得できない識別子は null。
+          統計受信と描画完了は独立して進む。get_state の statistics_source と displayed_frame で照合する。
           CS で Plot Over Line / Plot Over Time を ON にして Apply した後のグラフ更新にも使う。
           同じステップで再計算するには、Next Time Step が現在の表示ステップと一致することを確認し、
           next で先に進めず jump を使う。
@@ -73,6 +77,11 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
             if not isinstance(time_step, int) or isinstance(time_step, bool):
                 raise RuntimeError("Invalid PBVR time step control response")
             result["time_step"] = time_step
+            if button == "jump":
+                if "DataRequestId" in payload:
+                    result["data_request_id"] = payload["DataRequestId"]
+                if "SentRevision" in payload:
+                    result["sent_revision"] = payload["SentRevision"]
 
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(result))],

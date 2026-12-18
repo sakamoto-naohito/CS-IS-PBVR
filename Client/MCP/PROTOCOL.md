@@ -31,8 +31,8 @@ UTF-8（BOMなし）JSON Linesで、LFまでが1レコードです。CRLFもJSON
 |---|---|
 | version | 数値2（Pythonは整数2を送信、PBVRは数値として2との一致を確認） |
 | request_id | 空でない文字列。PythonはUUID v4。照合にはこのIDだけを使う |
-| Command | 文字列。`GetState`、`SetGlyphParameter`、`GetPlotOverLineResult`、`SetPlotOverLinePoints`、`GetPlotOverTimeResult`、`SetPlotOverTimePoint`、`GetScreenshot`、`ListColorMapPresets`、`SetColorMapSelectorToolBar`、`SetColorMapPreset`、`SetTransferFunctionNumber`、`SetColorFunctionSynthesizer`、`SetOpacityFunctionSynthesizer`、`SetColorMapExpression`、`SetColorMapControlPoints`、`SetOpacityMapExpression`、`SetOpacityMapControlPoints`、`SetTransferFunctionRange`、`SetTransferFunctionVariable`、`SetRepetitionLevel`、`SetPointSize`、`SetColorMapBar`、`SetOrientationAxis`、`SetBackGroundColor`、`SetResolution`、`SetLabel`、`SetFontColor`、`SetShading`、`SetVolumeTransform`、`OperatePlayBackControlToolBar`、`OperateTimeStepControlToolBar`、`LoadObject`、`DeleteObject`、`SetDisplay`、`SetKeepInitial`、`SetKeepFinal`、`SetFocus`、`SetObjectColor`、`SetObjectOpacity`、`SetParticleLimit`、`GetEstimatedParticleNumber`、`SetObjectCoordinate`、`SetObjectExport`、`Connect`、`Initialize`、`Disconnect`、`SetAnimationImageCapture`、`SetAnimationInterpolation`、`GetAnimationKeyFrame`、`DeleteAnimationKeyFrame`、`DeleteAnimationAllKeyFrames`、`PlayAnimation`、`SaveAnimationKeyFrames`、`LoadAnimationKeyFrames` のいずれか |
-| Arguments | `GetState`と`SetGlyphParameter`では省略可。`GetScreenshot`、`ListColorMapPresets`、`GetEstimatedParticleNumber`、`Disconnect`では省略するか空のオブジェクトを指定。`SetColorMapSelectorToolBar` では 0 始まりの整数 `Index` のみを指定。`SetRepetitionLevel`ではリピートレベルを含むオブジェクト（例 `{"RepetitionLevel":8}`）。`SetPointSize` では数値の `PointSize` のみを指定。`SetShading` では方式または係数を1項目以上指定。Preference の6コマンドでは下表の引数をすべて指定。`SetVolumeTransform` では `Translation`、`Scale`、`Rotation` をすべて指定。`OperatePlayBackControlToolBar`では `Button`、`OperateTimeStepControlToolBar`では `Parameter` と `Value`、`LoadObject`では `File`、`DeleteObject` では `UUID`、`SetDisplay`では `UUID` と `IsDisplay`、`SetKeepInitial`では `UUID` と `IsKeepInitial`、`SetKeepFinal`では `UUID` と `IsKeepFinal`、`SetFocus`では `UUID` と `IsFocus`、`SetObjectColor`では `UUID` と `PolygonColor`、`SetObjectOpacity`では `UUID` と `PolygonOpacity`、`SetColorMapPreset`では `Index` と `ColorMapPreset`、`SetOpacityMapExpression`では `Index` と `Expression`、`SetOpacityMapControlPoints`では `Index` と `ControlPoints`、`SetTransferFunctionRange`では `Index` と `ColorRangeMode` または `OpacityRangeMode`、`SetTransferFunctionVariable`では `Index` と `ColorVariable` または `OpacityVariable`、`SetParticleLimit`では `ParticleLimit` が必須。`SetObjectCoordinate` では文字列の `CoordinateX`、`CoordinateY`、`CoordinateZ` が必須。`SetObjectExport` では真偽値の `IsExport` が必須で、ON のときは文字列の `ExportDirectory` も必須。`Connect`と`Initialize`では省略可。指定方法は下記を参照 |
+| Command | 文字列。`GetCapabilities`、`GetState`、`SetGlyphParameter`、`GetPlotOverLineResult`、`SetPlotOverLinePoints`、`GetPlotOverTimeResult`、`SetPlotOverTimePoint`、`GetScreenshot`、`ListColorMapPresets`、`SetColorMapSelectorToolBar`、`SetColorMapPreset`、`SetTransferFunctionNumber`、`SetColorFunctionSynthesizer`、`SetOpacityFunctionSynthesizer`、`SetColorMapExpression`、`SetColorMapControlPoints`、`SetOpacityMapExpression`、`SetOpacityMapControlPoints`、`SetTransferFunctionRange`、`SetTransferFunctionVariable`、`SetRepetitionLevel`、`SetPointSize`、`SetColorMapBar`、`SetOrientationAxis`、`SetBackGroundColor`、`SetResolution`、`SetLabel`、`SetFontColor`、`SetShading`、`SetVolumeTransform`、`OperatePlayBackControlToolBar`、`OperateTimeStepControlToolBar`、`LoadObject`、`DeleteObject`、`SetDisplay`、`SetKeepInitial`、`SetKeepFinal`、`SetFocus`、`SetObjectColor`、`SetObjectOpacity`、`SetParticleLimit`、`GetEstimatedParticleNumber`、`SetObjectCoordinate`、`SetObjectExport`、`Connect`、`Initialize`、`Disconnect`、`SetAnimationImageCapture`、`SetAnimationInterpolation`、`GetAnimationKeyFrame`、`DeleteAnimationKeyFrame`、`DeleteAnimationAllKeyFrames`、`PlayAnimation`、`SaveAnimationKeyFrames`、`LoadAnimationKeyFrames` のいずれか |
+| Arguments | `GetState`と`SetGlyphParameter`では省略可。`GetCapabilities`、`GetScreenshot`、`ListColorMapPresets`、`GetEstimatedParticleNumber`、`Disconnect`では省略するか空のオブジェクトを指定。`SetColorMapSelectorToolBar` では 0 始まりの整数 `Index` のみを指定。`SetRepetitionLevel`ではリピートレベルを含むオブジェクト（例 `{"RepetitionLevel":8}`）。`SetPointSize` では数値の `PointSize` のみを指定。`SetShading` では方式または係数を1項目以上指定。Preference の6コマンドでは下表の引数をすべて指定。`SetVolumeTransform` では `Translation`、`Scale`、`Rotation` をすべて指定。`OperatePlayBackControlToolBar`では `Button`、`OperateTimeStepControlToolBar`では `Parameter` と `Value`、`LoadObject`では `File`、`DeleteObject` では `UUID`、`SetDisplay`では `UUID` と `IsDisplay`、`SetKeepInitial`では `UUID` と `IsKeepInitial`、`SetKeepFinal`では `UUID` と `IsKeepFinal`、`SetFocus`では `UUID` と `IsFocus`、`SetObjectColor`では `UUID` と `PolygonColor`、`SetObjectOpacity`では `UUID` と `PolygonOpacity`、`SetColorMapPreset`では `Index` と `ColorMapPreset`、`SetOpacityMapExpression`では `Index` と `Expression`、`SetOpacityMapControlPoints`では `Index` と `ControlPoints`、`SetTransferFunctionRange`では `Index` と `ColorRangeMode` または `OpacityRangeMode`、`SetTransferFunctionVariable`では `Index` と `ColorVariable` または `OpacityVariable`、`SetParticleLimit`では `ParticleLimit` が必須。`SetObjectCoordinate` では文字列の `CoordinateX`、`CoordinateY`、`CoordinateZ` が必須。`SetObjectExport` では真偽値の `IsExport` が必須で、ON のときは文字列の `ExportDirectory` も必須。`Connect`と`Initialize`では省略可。指定方法は下記を参照 |
 | session_id | PBVRのMCPWorker生成ごとに一意なUUID文字列（通常PBVR起動1回に1つ） |
 | ok | boolean |
 | result / error | 成功時result object、失敗時error objectのいずれか |
@@ -76,19 +76,42 @@ duplicate_request、invalid_arguments、permission_deniedです。同一PBVRセ�
 
 Python の MCP ツール `get_state` は `GetState` を送り、応答エンベロープを dict として返します。公開応答では `version` は従来どおり `1` で、`result` 内のキーも従来の表記に戻します。例えばファイル応答の `result.Connection.Connected` は `result.connection.connected` として返します。
 
+### `GetCapabilities`
+
+接続・初期化の状態に関係なく使用できる読み取り専用コマンドです。`Arguments` は省略するか空のオブジェクトを指定します。
+
+```json
+{"version":2,"request_id":"6b6b8acf-656c-4535-b693-30ad9305cf8c","Command":"GetCapabilities"}
+```
+
+成功応答の `result` の抜粋です。`SupportedCommands` はクライアントが実際に登録しているコマンド名の一覧です。
+
+```json
+{"SupportedCommands":["GetCapabilities","GetState","Initialize"],"Features":{"IncludeMaps":true,"IncludeHistograms":true,"UseTransferFunctionFile":true,"TransferFunctionTracking":true}}
+```
+
+公開ツール `get_capabilities` は、応答エンベロープの `version` と `session_id` を `client.protocol_version` と `client.session_id` に返します。Python 側の `mcp.registered_tools` と各入力スキーマの引数一覧も返し、クライアント側では `reachable`、`unsupported_command`、`timeout`、`communication_error`、その他の `command_error` を区別します。Codex の公開一覧は別途比較します。Python に登録済みのツールが Codex に見当たらない場合は、`enabled_tools` と現在の MCP 接続設定を確認し、接続の再読み込みを検討します。
+
 ### Transfer Function Editor の追加コマンド
 
 | Command | Arguments | result |
 |---|---|---|
-| `SetTransferFunctionNumber` | `TFNumber`（整数 1～16） | `Applied`、`TFNumber` |
-| `SetColorFunctionSynthesizer` | `Expression`（色関数の合成式） | `Applied`、`Expression` |
-| `SetOpacityFunctionSynthesizer` | `Expression`（不透明度関数の合成式） | `Applied`、`Expression` |
-| `SetColorMapExpression` | `Index`（0 始まり）、`RedExpression`、`GreenExpression`、`BlueExpression` | `Applied`、`StartColor`、`MiddleColor`、`EndColor` |
-| `SetColorMapControlPoints` | `Index`（0 始まり）、`ControlPoints`（`X`、`R`、`G`、`B` が 0～1 のオブジェクトを 2～256 個） | `Applied` |
+| `SetTransferFunctionNumber` | `TFNumber`（整数 1～16） | `Applied`、`SentRevision`、`TFNumber` |
+| `SetColorFunctionSynthesizer` | `Expression`（色関数の合成式） | `Applied`、`SentRevision`、`Expression` |
+| `SetOpacityFunctionSynthesizer` | `Expression`（不透明度関数の合成式） | `Applied`、`SentRevision`、`Expression` |
+| `SetColorMapExpression` | `Index`（0 始まり）、`RedExpression`、`GreenExpression`、`BlueExpression` | `Applied`、`SentRevision`、`StartColor`、`MiddleColor`、`EndColor` |
+| `SetColorMapControlPoints` | `Index`（0 始まり）、`ControlPoints`（`X`、`R`、`G`、`B` が 0～1 のオブジェクトを 2～256 個） | `Applied`、`SentRevision` |
 
 `Applied` は Apply 後のクライアントの送信済み設定との一致を表します。色マップは全256点のRGBを比較します。
+Transfer Function Editor の Apply 系コマンドはすべて `SentRevision`（MCP では `sent_revision`）を返します。初期設定と送信済み設定の実質的変更で版を発行します。同値指定でも `Applied:true` になり、版は維持されます。
 式から色マップを生成した場合、`StartColor`、`MiddleColor`、`EndColor` にインデックス 0、128、255 の整数 RGB 配列が入ります。
 サーバ側の適用完了や描画更新を待たず、jump は別途呼び出します。
+
+`GetState` の `result.TransferFunctionEditor` には最新の `SentRevision` と、保持する統計の `StatisticsSource` が入ります。出所は `DataRequestId`、`SentRevision`、`TimeStep`、`VolumeUuid` で表し、初期化由来の統計では `DataRequestId` が `null` になります。出所が不明な場合は `StatisticsSource:null` を返します。個々の `ServerMin`、`ServerMax` と `Histogram` の有効性は、対象ステップと色・不透明度の各関数の変数版、ヒストグラムの集計条件版で判定します。無効な値は `null` です。`IncludeHistograms:false` と `IncludeMaps:false` の場合は、それぞれ対応するキーを省略します。
+
+`result.DisplayedFrame` は画面に提示された最後の描画の `FrameId` と表示粒子の出所を返します。描画開始時に対象データを取得し、Qt のフレーム提示通知で確定します。描画がまだ提示されていなければ `DisplayedFrame:null`、データの出所を照合できなければ該当する項目が `null` になります。カメラ操作で再描画した場合、同じ粒子データの出所を保持したまま `FrameId` が進みます。
+
+通常の CS データ要求では WebSocket の統計と粒子に共通の ID がありません。単一クライアントの接続で、要求の順序、取り込み時の UUID とステップ、再生成の判定、データの世代から対応を確認します。`DataRequestId` はクライアント内部の要求 serial です。統計と粒子の返却順は独立しており、統計はテキストの待機分と対応する粒子取り込みが揃った時点で確定します。キャッシュされた粒子とその統計には以前の出所が残ります。応答が不足した場合や複数クライアントが参加した場合は、確認できた範囲の出所だけを使います。
 
 `GetState` は任意の真偽値 `IncludeMaps` と `IncludeHistograms` を受け付けます。既定値は両方とも `false` です。
 `result.TransferFunctionEditor` の `Number`、`ColorFunctionSynthesizer`、`OpacityFunctionSynthesizer` と
@@ -334,7 +357,7 @@ MCP ツール `set_color_map_preset` は `tf_index` を `Arguments.Index` に、
 
 GUI スレッドで対象の伝達関数のカラーマップをプリセットの色に置き換え、Transfer Function Editor の Apply と同じ処理を実行します。Color Map Editor のダイアログは開きません。
 Apply は前回の送信からの差分をまとめて送るため、Transfer Function Editor に未適用の変更があれば同時に送信します。
-送信済みの設定で対象のカラーマップが指定のプリセットと一致するかを boolean の `result.Applied` で返します。MCP の公開応答は `{"applied":true}` または `{"applied":false}` です。既に同じプリセットが適用済みの場合も `applied` は `true` になります。
+送信済みの設定で対象のカラーマップが指定のプリセットと一致するかを boolean の `result.Applied` で返します。MCP の公開応答は `{"applied":true,"sent_revision":2}` または `{"applied":false,"sent_revision":2}` です。既に同じプリセットが適用済みの場合も `applied` は `true` になります。
 
 Apply だけでは描画は変わりません。反映するには、成功応答を受け取った後で `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 GUI の Apply と同様に、データ要求の処理中でも受け付けます。
@@ -363,7 +386,7 @@ GUI スレッドで対象の伝達関数の不透明度マップを評価結果�
 Apply は前回の送信からの差分をまとめて送るため、Transfer Function Editor に未適用の変更があれば同時に送信します。
 
 送信済みの設定で対象の不透明度マップが評価結果と一致するかを boolean の `result.Applied` で、その最小値と最大値を数値の `result.MinOpacity` と `result.MaxOpacity` で返します。
-MCP の公開応答は `{"applied":true,"min_opacity":0.0,"max_opacity":1.0}` の形です。既に同じ不透明度マップが適用済みの場合も `applied` は `true` になります。
+MCP の公開応答は `{"applied":true,"sent_revision":2,"min_opacity":0.0,"max_opacity":1.0}` の形です。既に同じ不透明度マップが適用済みの場合も `applied` は `true` になります。
 
 Apply だけでは描画は変わりません。反映するには、成功応答を受け取った後で `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 GUI の Apply と同様に、データ要求の処理中でも受け付けます。
@@ -392,7 +415,7 @@ GUI スレッドで対象の伝達関数の不透明度マップをこの結果�
 Apply は前回の送信からの差分をまとめて送るため、Transfer Function Editor に未適用の変更があれば同時に送信します。
 
 送信済みの設定で対象の不透明度マップが制御点を結んだ折れ線と一致するかを boolean の `result.Applied` で、その最小値と最大値を数値の `result.MinOpacity` と `result.MaxOpacity` で返します。
-MCP の公開応答は `{"applied":true,"min_opacity":0.0,"max_opacity":0.5}` の形です。既に同じ不透明度マップが適用済みの場合も `applied` は `true` になります。
+MCP の公開応答は `{"applied":true,"sent_revision":2,"min_opacity":0.0,"max_opacity":0.5}` の形です。既に同じ不透明度マップが適用済みの場合も `applied` は `true` になります。
 
 Apply だけでは描画は変わりません。反映するには、成功応答を受け取った後で `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 GUI の Apply と同様に、データ要求の処理中でも受け付けます。
@@ -426,11 +449,11 @@ Apply は前回の送信からの差分をまとめて送るため、Transfer Fu
 成功応答の例です。色を指定した場合は `Color` で始まるキー、不透明度を指定した場合は `Opacity` で始まるキーが入ります。
 
 ```json
-{"Applied":true,"ColorRangeMode":1,"ColorUserRangeMin":0.2,"ColorUserRangeMax":0.8,"ColorServerRangeMin":0,"ColorServerRangeMax":1}
+{"Applied":true,"SentRevision":2,"ColorRangeMode":1,"ColorUserRangeMin":0.2,"ColorUserRangeMax":0.8,"ColorServerRangeMin":0,"ColorServerRangeMax":1}
 ```
 
 `Applied` は、送信済みの設定が指定した範囲の決め方と値に一致するかを表す boolean です。`RangeMode`、`UserRangeMin`、`UserRangeMax` は送信済みの設定、`ServerRangeMin` と `ServerRangeMax` は直近のデータ要求でサーバから届いたデータの最小・最大です。
-MCP の公開応答は `{"applied":true,"mode":"user","user_min":0.2,"user_max":0.8,"server_min":0.0,"server_max":1.0}` の形です。既に同じ範囲が適用済みの場合も `applied` は `true` になります。
+MCP の公開応答は `{"applied":true,"sent_revision":2,"mode":"user","user_min":0.2,"user_max":0.8,"server_min":0.0,"server_max":1.0}` の形です。既に同じ範囲が適用済みの場合も `applied` は `true` になります。
 
 Apply だけでは描画は変わりません。反映するには、成功応答を受け取った後で `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 GUI の Apply と同様に、データ要求の処理中でも受け付けます。
@@ -468,7 +491,7 @@ GUI スレッドで対象の伝達関数の変数を置き換え、Transfer Func
 Apply は前回の送信からの差分をまとめて送るため、Transfer Function Editor に未適用の変更があれば同時に送信します。GUI の変数欄に入力された式は、この確認の対象ではありません。
 
 送信済みの設定で対象の変数が指定した式と一致するかを boolean の `result.Applied` で、送信済みの設定に入っている式を、要求と同じキー（`result.ColorVariable` または `result.OpacityVariable`）の文字列で返します。
-MCP の公開応答は `{"applied":true,"variable":"sqrt(q1^2+q2^2+q3^2)"}` の形です。既に同じ式が適用済みの場合も `applied` は `true` になります。
+MCP の公開応答は `{"applied":true,"sent_revision":2,"variable":"sqrt(q1^2+q2^2+q3^2)"}` の形です。既に同じ式が適用済みの場合も `applied` は `true` になります。
 
 Apply だけでは描画は変わりません。反映するには、成功応答を受け取った後で `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 値の範囲は変わらないので、変数に合わせて `SetTransferFunctionRange` で設定します。Server Side Min Max にしておくと、次のデータ要求でサーバが新しい変数の最小・最大を求めて範囲にします。
@@ -505,8 +528,11 @@ MCP ツール `operate_play_back_control_tool_bar` は公開引数 `button` を 
 
 | `Button` | 完了条件 | ファイル応答の `result` 例 | MCP 応答例 |
 |---|---|---|---|
-| `first`、`previous`、`next`、`last`、`jump` | その操作で要求したデータを適用した時点 | `{"Button":"jump","TimeStep":8}` | `{"button":"jump","time_step":8}` |
+| `first`、`previous`、`next`、`last` | その操作で要求したデータを適用した時点 | `{"Button":"next","TimeStep":8}` | `{"button":"next","time_step":8}` |
+| `jump` | その操作で要求したデータの取り込み完了時点 | `{"Button":"jump","TimeStep":8,"DataRequestId":12,"SentRevision":2}` | `{"button":"jump","time_step":8,"data_request_id":12,"sent_revision":2}` |
 | `reverse`、`play`、`keepLast`、`loop` | ボタンの切り替えを適用した時点 | `{"Button":"keepLast","Checked":true}` | `{"button":"keepLast","checked":true}` |
+
+`jump` の `SentRevision` は要求発行時の版です。識別子が確定できない場合は該当する値を `null` にします。統計受信と描画完了は独立して進みます。
 
 | エラーコード | 条件 |
 |---|---|
@@ -762,12 +788,15 @@ Python の `connect` は `Connected` を `connected` に、失敗時は `Reason`
 | `SamplingType` | `Uniform`、`Metropolis`、`Rejection` | 画面の選択を使う。未選択の場合は `Uniform` |
 | `VolumeDataFilePath` | CS ではサーバ側で読み込むファイルのパス。IS では Object Editor に登録するデータのパス。粒子はシミュレーション出力から取得する | 画面のパスを使う。画面も空欄の場合は、パスを指定するか画面で設定するよう案内する |
 | `TransferFunctionFilePath` | サーバ側の伝達関数 JSON のパス | 画面のパスを使う。画面も空欄の場合は、CS では成分数に応じた伝達関数を生成し、IS では既存のシミュレーション側の設定ファイルとフォールバックを使う |
+| `UseTransferFunctionFile` | 真偽値または `null` | 従来のパス解決を使う。明示的な `null` も同じ |
 | `CamConnectivityFilePath` | CAM main file に対応する単一の connectivity file のパス | CAM で必要な場合は `cam_connectivity_file_path` を指定して再実行するよう案内する |
 | `SlacModeFilePattern` | SLAC mesh file に対応する mode file のパスまたは連番パターン | SLAC で必要な場合は `slac_mode_file_pattern` を指定して再実行するよう案内する |
 
 CAM・SLAC の入力はファイル形式拡張対応サーバの CS モードで使用します。CAM は `VolumeDataFilePath` に main file、SLAC は mesh file を指定します。CAM main と SLAC mode はファイル名の数字列を `*` に置き換えて連番を指定できます。補助パスはサーバ側で解決します。
 
 パスを引数で指定する場合は、空白以外の文字を含む文字列を渡してください。
+
+`UseTransferFunctionFile:false` は `TransferFunctionFilePath` の省略・`null` と組み合わせます。Communication 画面のパス欄を空にし、既存の初期化通信の `TransferFunctionFilePath` に空文字列を設定します。パスを同時に指定すると `invalid_arguments` です。`true` の場合は引数のパス、または省略・`null` 時に画面のパスを使います。どちらも空なら `invalid_arguments` です。公開引数 `use_transfer_function_file` を明示的な真偽値にした Python ツールは `GetCapabilities` で対応を確認してから送信します。省略・`null` ではキーを送信しません。新しいキーは PBVR サーバへの初期化通信には含めません。
 
 要求に対応するサーバの成功応答を受け、Object Editor に今回の UUID の Server Point Object が登録されたことを確認すると、`result.ServerPointObjectRegistered:true` と `result.UUID` を返します。Python の `initialize` はそれぞれ `server_point_object_registered` と `point_object_uuid` に変換します。
 
@@ -867,7 +896,7 @@ Plot Over Line は GUI 入力欄の未適用値も読みます。データ要求
 | Connection.Initialization.Mode | string | CS / IS / LocalCS。LocalCS は GUI の LocalClientAndServer を示す応答専用値 |
 | Connection.Initialization.SamplingType | string | Uniform / Metropolis / Rejection |
 | Connection.Initialization.VolumeDataFilePath | string | 初期化に指定したボリュームデータのパス |
-| Connection.Initialization.TransferFunctionFilePath | string/null | 初期化に指定した伝達関数のパス。指定なしは null。初期化後の編集は反映しない |
+| Connection.Initialization.TransferFunctionFilePath | string/null | 初期化で使用した伝達関数のパス。ファイル不使用時は null。初期化後の編集は反映しない |
 | PlotOverLine.HasUnappliedChanges | boolean/null | GUI に未適用の変更があれば true、なければ false。スナップショットがなければ null |
 | PlayBackControl.Play, Reverse, KeepLast, Loop | 各 boolean | 再生ツールバーの各チェック状態。KeepLast は操作名 keepLast に対応 |
 | PlayBackControl.DataRequestPending | boolean | タイムステップのデータ要求中。false でも描画やグラフ更新の完了は保証しない |

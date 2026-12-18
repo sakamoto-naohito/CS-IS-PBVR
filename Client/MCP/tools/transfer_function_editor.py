@@ -13,11 +13,18 @@ class ListColorMapPresetsResult(BaseModel):
     presets: list[str] = Field(min_length=1, description="カラーマップのプリセット名。Color Map Editor の Preset タブの表示順")
 
 
-class SetColorMapPresetResult(BaseModel):
+class TransferFunctionApplyResult(BaseModel):
+    applied: bool = Field(strict=True, description="送信済みの設定が指定内容と一致しているか")
+    sent_revision: Annotated[int, Field(strict=True, ge=1)] | None = Field(
+        default=None, description="送信済み設定全体の版。同値 Apply では維持。サーバ受理・統計・描画の完了は含まない",
+    )
+
+
+class SetColorMapPresetResult(TransferFunctionApplyResult):
     applied: bool = Field(strict=True, description="サーバへ送信済みの設定で、指定した伝達関数のカラーマップが指定のプリセットと一致しているか")
 
 
-class SetOpacityMapExpressionResult(BaseModel):
+class SetOpacityMapExpressionResult(TransferFunctionApplyResult):
     applied: bool = Field(strict=True, description="サーバへ送信済みの設定で、指定した伝達関数の不透明度マップが式の評価結果と一致しているか")
     min_opacity: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False, description="サーバへ送信済みの不透明度マップの最小値。0 が透明、1 が不透明")
     max_opacity: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False, description="サーバへ送信済みの不透明度マップの最大値。0 が透明、1 が不透明")
@@ -28,13 +35,13 @@ class OpacityControlPoint(BaseModel):
     opacity: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False, description="その位置の不透明度。0 が透明、1 が不透明")
 
 
-class SetOpacityMapControlPointsResult(BaseModel):
+class SetOpacityMapControlPointsResult(TransferFunctionApplyResult):
     applied: bool = Field(strict=True, description="サーバへ送信済みの設定で、指定した伝達関数の不透明度マップが制御点を結んだ折れ線と一致しているか")
     min_opacity: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False, description="サーバへ送信済みの不透明度マップの最小値。0 が透明、1 が不透明")
     max_opacity: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False, description="サーバへ送信済みの不透明度マップの最大値。0 が透明、1 が不透明")
 
 
-class SetTransferFunctionRangeResult(BaseModel):
+class SetTransferFunctionRangeResult(TransferFunctionApplyResult):
     applied: bool = Field(strict=True, description="サーバへ送信済みの設定が、指定した範囲の決め方と値に一致しているか")
     mode: Literal["user", "server"] = Field(description="サーバへ送信済みの範囲の決め方。user は User Defined Min Max、server は Server Side Min Max")
     user_min: float = Field(strict=True, allow_inf_nan=False, description="サーバへ送信済みの User Defined Min Max の最小値")
@@ -43,13 +50,9 @@ class SetTransferFunctionRangeResult(BaseModel):
     server_max: float = Field(strict=True, allow_inf_nan=False, description="Server Side Min Max の最大値。直近のデータ要求でサーバから届いたデータの最大値")
 
 
-class SetTransferFunctionVariableResult(BaseModel):
+class SetTransferFunctionVariableResult(TransferFunctionApplyResult):
     applied: bool = Field(strict=True, description="サーバへ送信済みの設定で、指定した伝達関数の変数が指定した式と一致しているか")
     variable: str = Field(strict=True, description="サーバへ送信済みの設定に入っている変数の式")
-
-
-class TransferFunctionApplyResult(BaseModel):
-    applied: bool = Field(strict=True, description="送信済みの設定が指定内容と一致しているか")
 
 
 class TransferFunctionNumberResult(TransferFunctionApplyResult):
@@ -118,7 +121,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。一連の設定の最後に 1 回でよい。
         """
         result = await _apply(transport, "SetTransferFunctionNumber", {"TFNumber": number})
-        return TransferFunctionNumberResult(applied=result["Applied"], number=result["TFNumber"])
+        return TransferFunctionNumberResult(
+            applied=result["Applied"], sent_revision=result.get("SentRevision"), number=result["TFNumber"],
+        )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
     async def set_color_function_synthesizer(
@@ -140,7 +145,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
         """
         result = await _apply(transport, "SetColorFunctionSynthesizer", {"Expression": expression})
-        return TransferFunctionSynthesizerResult(applied=result["Applied"], expression=result["Expression"])
+        return TransferFunctionSynthesizerResult(
+            applied=result["Applied"], sent_revision=result.get("SentRevision"), expression=result["Expression"],
+        )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
     async def set_opacity_function_synthesizer(
@@ -164,7 +171,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         画面に反映するには成功後に operate_play_back_control_tool_bar を button="jump" で呼ぶ。
         """
         result = await _apply(transport, "SetOpacityFunctionSynthesizer", {"Expression": expression})
-        return TransferFunctionSynthesizerResult(applied=result["Applied"], expression=result["Expression"])
+        return TransferFunctionSynthesizerResult(
+            applied=result["Applied"], sent_revision=result.get("SentRevision"), expression=result["Expression"],
+        )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
     async def set_color_map_expression(
@@ -198,8 +207,10 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
             "Index": tf_index, "RedExpression": red_expression, "GreenExpression": green_expression,
             "BlueExpression": blue_expression,
         })
-        return ColorMapExpressionResult(applied=result["Applied"], start_color=result["StartColor"],
-                                        middle_color=result["MiddleColor"], end_color=result["EndColor"])
+        return ColorMapExpressionResult(
+            applied=result["Applied"], sent_revision=result.get("SentRevision"), start_color=result["StartColor"],
+            middle_color=result["MiddleColor"], end_color=result["EndColor"],
+        )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
     async def set_color_map_control_points(
@@ -226,7 +237,7 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
             "Index": tf_index,
             "ControlPoints": [{"X": point.x, "R": point.red, "G": point.green, "B": point.blue} for point in points],
         })
-        return TransferFunctionApplyResult(applied=result["Applied"])
+        return TransferFunctionApplyResult(applied=result["Applied"], sent_revision=result.get("SentRevision"))
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def list_color_map_presets() -> ListColorMapPresetsResult:
@@ -263,7 +274,8 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         if not response["ok"]:
             error = response["error"]
             raise RuntimeError(f"{error['code']}: {error['message']}")
-        return SetColorMapPresetResult(applied=response["result"].get("Applied"))
+        result = response["result"]
+        return SetColorMapPresetResult(applied=result.get("Applied"), sent_revision=result.get("SentRevision"))
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
     async def set_opacity_map_expression(
@@ -292,6 +304,7 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         result = response["result"]
         return SetOpacityMapExpressionResult(
             applied=result.get("Applied"),
+            sent_revision=result.get("SentRevision"),
             min_opacity=result.get("MinOpacity"),
             max_opacity=result.get("MaxOpacity"),
         )
@@ -331,6 +344,7 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         result = response["result"]
         return SetOpacityMapControlPointsResult(
             applied=result.get("Applied"),
+            sent_revision=result.get("SentRevision"),
             min_opacity=result.get("MinOpacity"),
             max_opacity=result.get("MaxOpacity"),
         )
@@ -377,6 +391,7 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         result = response["result"]
         return SetTransferFunctionRangeResult(
             applied=result.get("Applied"),
+            sent_revision=result.get("SentRevision"),
             mode=_RANGE_MODE_NAMES.get(result.get(f"{prefix}RangeMode")),
             user_min=result.get(f"{prefix}UserRangeMin"),
             user_max=result.get(f"{prefix}UserRangeMax"),
@@ -415,7 +430,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
             error = response["error"]
             raise RuntimeError(f"{error['code']}: {error['message']}")
         result = response["result"]
-        return SetTransferFunctionVariableResult(applied=result.get("Applied"), variable=result.get(key))
+        return SetTransferFunctionVariableResult(
+            applied=result.get("Applied"), sent_revision=result.get("SentRevision"), variable=result.get(key),
+        )
 
 
 # MCPツールの記入例。

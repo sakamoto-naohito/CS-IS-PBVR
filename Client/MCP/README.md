@@ -6,10 +6,36 @@ Codex、ChatGPT Work（デスクトップアプリ内）、Claude Desktopのい�
 ローカルのファイル通信はバージョン2です。PBVR Client と Python MCP サーバーは同時に更新してください。公開MCPツールは従来の引数と応答形式を使います。ファイル通信を直接使う場合は [PROTOCOL.md](PROTOCOL.md) のキーを指定してください。
 PBVRは利用者が手動起動します。通信フォルダーごとにPBVR・Python各1インスタンスを前提とします。
 
+`get_capabilities` は引数なしで、PBVR サーバへの接続や初期化の前でも使用できます。Codex の公開ツール一覧、`mcp.registered_tools` が示す Python MCP サーバの登録一覧、`client.supported_commands` が示す実行中の PBVR クライアントの対応コマンド一覧を比較します。Python の登録一覧に必要なツールがあり Codex の公開一覧に見当たらない場合は、`enabled_tools` と使用中の MCP 設定を確認し、MCP 接続の再読み込みを検討します。
+
+```json
+{
+  "mcp": {
+    "registered_tools": ["get_capabilities", "get_state", "initialize"],
+    "get_state_arguments": ["include_histograms", "include_maps"],
+    "initialize_arguments": ["transfer_function_file_path", "use_transfer_function_file"]
+  },
+  "client": {
+    "status": "reachable",
+    "protocol_version": 2,
+    "session_id": "client-session-uuid",
+    "supported_commands": ["GetCapabilities", "GetState", "Initialize"],
+    "features": {
+      "include_maps": true,
+      "include_histograms": true,
+      "use_transfer_function_file": true,
+      "transfer_function_tracking": true
+    }
+  }
+}
+```
+
+例の一覧は抜粋です。クライアントから応答が得られない場合も Python の登録情報を返します。クライアント側の状態には `timeout`、`communication_error`、`unsupported_command` などが入ります。タイムアウトの原因や、`GetCapabilities` に未対応のクライアントがどのコマンドを実装しているかは、その結果だけでは特定できません。
+
 `get_state` は Client の現在の状態を取得します。`result.total_particles` は直近のデータ要求完了時に Total Particles ツールバーへ反映された粒子数です。集計対象がなければ `0` を返します。
 
 - `result.connection` の `connected`、`host`、`port` で接続先を、`initialized` で初期化の完了を確認できます。`initialization_pending` が `true` の間は、タイムアウト後も `initialize` を再実行しないでください。
-- `result.connection.initialization` は成功した初期化要求の `mode`、`sampling_type`、`volume_data_file_path`、`transfer_function_file_path`（指定なしは `null`）です。初期化前や要求を特定できない場合は `initialization` が `null` になります。初期化後の伝達関数の編集は反映されません。
+- `result.connection.initialization` は成功した初期化要求の `mode`、`sampling_type`、`volume_data_file_path`、`transfer_function_file_path`（ファイル不使用時は `null`）です。初期化前や要求を特定できない場合は `initialization` が `null` になります。初期化後の伝達関数の編集は反映されません。
 - `result.play_back_control` の `play`、`reverse`、`keep_last`、`loop` は各ボタンのチェック状態です。`operate_play_back_control_tool_bar` では目的の状態と異なるボタンだけを押します（`keep_last` の操作名は `keepLast`）。停止後も `data_request_pending` が `true` ならタイムステップのデータ要求が残っています。
 
 - `set_glyph_parameter` は Glyph Editor の指定項目を Apply します。CS は表示中のステップを更新し、IS は Apply まで待ちます。`get_state` の `result.glyph` で Client の適用済み値と未 Apply の編集の有無を確認できます。
@@ -54,6 +80,18 @@ Preference は `set_color_map_bar`、`set_orientation_axis`、`set_back_ground_c
 IPv4 または IPv6 アドレスを指定すると、今回の接続だけホスト部分を置き換えます。両方の WebSocket の接続と User ID の割り当てを確認すると `connected: true` を返します。
 `initialize` は接続後に初回導通を行います。モード、サンプリング、ボリューム、伝達関数は明示した引数を優先し、省略した項目には Communication 画面の設定を使います。ボリュームパスが引数にも画面にもない場合は、パスを指定するか画面で設定するよう案内します。
 
+| `use_transfer_function_file` | `transfer_function_file_path` の省略・`null` | 有効なパスを指定 |
+|---|---|---|
+| 省略・`null` | Communication 画面の設定を使用 | 指定ファイルを使用 |
+| `false` | ファイルを使用せず、画面のパス欄を空にする | `invalid_arguments` |
+| `true` | 画面のパスを使用。空なら `invalid_arguments` | 指定ファイルを使用 |
+
+パスは空白以外の文字を含む文字列、`use_transfer_function_file` は真偽値または `null` です。SPX の CS 初期化例は以下のとおりです。
+
+```json
+{"mode":"CS","volume_data_file_path":"C:\\Users\\SAKAMOTO\\work\\reg_test_data\\unstruct\\ucd\\out\\spx.pfi","use_transfer_function_file":false}
+```
+
 ファイル形式拡張対応サーバの CS モードで CAM・SLAC NetCDF を使う場合は、主ファイルと補助ファイルをサーバ側のパスで指定します。次の例の `*` はファイル名の数字列に一致し、単一ファイルのパスも指定できます。
 
 - CAM の例　`{"mode":"CS","volume_data_file_path":"/data/main_*.nc","cam_connectivity_file_path":"/data/connectivity.nc"}`
@@ -75,6 +113,16 @@ IPv4 または IPv6 アドレスを指定すると、今回の接続だけホス
 `set_transfer_function_number` は伝達関数の総数を 1～16 に変更します。`set_color_function_synthesizer` と `set_opacity_function_synthesizer` は、描画に使う色と不透明度の合成式をそれぞれ設定します。`set_color_map_expression` は RGB の式を評価し、`set_color_map_control_points` は RGB の制御点を補間して、対象の色マップを設定します。いずれも Transfer Function Editor の Apply 後に送信済み設定を照合して `applied` を返します。描画には設定の最後に `operate_play_back_control_tool_bar` で `{"button":"jump"}` を実行します。
 
 `get_state` の `result.transfer_function_editor` は、送信済みの総数、合成式、各関数の変数と値域を返します。`include_maps=true` と `include_histograms=true` で、全関数のマップとヒストグラムをそれぞれ追加できます。サーバから受信した統計のうち現在の設定に対応すると確認できた値を返し、それ以外は `null` です。
+
+Transfer Function Editor の Apply 系ツールの `applied=true` は指定内容とクライアントの送信済み設定が一致したことを表します。同値の指定でも `true` になり、`sent_revision` は維持されます。`sent_revision` は初期設定の確定と送信済み設定の実質的変更で進みます。サーバの受理、統計の受信、描画の完了はそれぞれ別の時点です。
+
+単一クライアントの CS 接続では、同じ `session_id` 内で次の項目を照合します。
+
+- `jump` は粒子の取り込み完了時に `data_request_id` と要求時点の `sent_revision` を返します。同じタイムステップへの再要求にも別の ID が付きます。
+- `get_state` の `result.transfer_function_editor.statistics_source` は保持している統計の要求 ID、設定版、ステップ、ボリューム UUID を返します。初期化由来の統計では要求 ID が `null` です。C1 の変数だけを変更すると旧 C1 の統計は `null` になり、条件が有効な O1 の統計は保持されます。
+- `result.displayed_frame` は提示済みのフレーム ID と、その描画で使用された粒子の出所を返します。カメラ操作による再描画ではフレーム ID が進み、表示粒子の要求 ID と設定版は維持されます。キャッシュされた粒子を再利用した場合も、元の出所を維持します。
+
+統計と表示フレームは、どちらも `jump` が返った後に更新される場合があります。既存の通常 CS 応答には統計と粒子で共通の要求 ID がないため、照合できた項目だけに識別子が入ります。複数クライアントが参加した接続や応答に欠落の可能性がある場合、出所を確認できない情報は `null` です。複数のテキスト応答が待機中の場合は、応答が揃うまで統計の対応を暫定扱いにします。
 
 `set_transfer_function_variable` は `tf_index` で指定した伝達関数の色（`channel` が `color`）または不透明度（`opacity`）の変数を、式 `variable`（例 `q2`、`z`、`sqrt(q1^2+q2^2+q3^2)`）に設定し、Transfer Function Editor の Apply を実行します。サーバは式を検査しないため、送信前に書き方とデータの成分数を確かめ、誤りがあればエラーを返します。送信済みの設定への反映結果は `applied`、設定された式は `variable` に入ります。可視化に反映するときは、続けて `operate_play_back_control_tool_bar` に `{"button":"jump"}` を渡します。
 `set_color_map_selector_tool_bar` は、0 始まりの `index` でスクリーンの凡例バーに表示する項目を選択します。適用後の `selected_label` と `selected_index` は、`get_state` の `result.color_map_selector` でも確認できます。
@@ -270,7 +318,7 @@ PBVR Clientは起動時に不足している通信ファイルを作成し、既
    args = ["/Users/your-user/path/to/CS-IS-PBVR/Client/MCP/server.py"]
    cwd = "/Users/your-user/path/to/CS-IS-PBVR/Client/MCP"
    tool_timeout_sec = 180
-   enabled_tools = ["get_state", "get_screenshot", "list_color_map_presets", "set_color_map_selector_tool_bar", "set_color_map_preset", "set_transfer_function_number", "set_color_function_synthesizer", "set_opacity_function_synthesizer", "set_color_map_expression", "set_color_map_control_points", "set_opacity_map_expression", "set_opacity_map_control_points", "set_transfer_function_range", "set_transfer_function_variable", "set_repetition_level", "set_point_size", "set_shading", "set_color_map_bar", "set_orientation_axis", "set_back_ground_color", "set_resolution", "set_label", "set_font_color", "set_volume_transform", "operate_play_back_control_tool_bar", "operate_time_step_control_tool_bar", "load_object", "delete_object", "set_display", "set_keep_initial", "set_keep_final", "set_focus", "set_object_color", "set_object_opacity", "set_particle_limit", "get_estimated_particle_number", "set_object_coordinate", "set_object_export", "connect", "initialize", "disconnect", "set_animation_image_capture", "set_animation_interpolation", "get_animation_key_frame", "delete_animation_key_frame", "delete_animation_all_key_frames", "play_animation", "save_animation_key_frames", "load_animation_key_frames"]
+   enabled_tools = ["get_state", "get_capabilities", "get_screenshot", "list_color_map_presets", "set_color_map_selector_tool_bar", "set_color_map_preset", "set_transfer_function_number", "set_color_function_synthesizer", "set_opacity_function_synthesizer", "set_color_map_expression", "set_color_map_control_points", "set_opacity_map_expression", "set_opacity_map_control_points", "set_transfer_function_range", "set_transfer_function_variable", "set_repetition_level", "set_point_size", "set_shading", "set_color_map_bar", "set_orientation_axis", "set_back_ground_color", "set_resolution", "set_label", "set_font_color", "set_volume_transform", "operate_play_back_control_tool_bar", "operate_time_step_control_tool_bar", "load_object", "delete_object", "set_display", "set_keep_initial", "set_keep_final", "set_focus", "set_object_color", "set_object_opacity", "set_particle_limit", "get_estimated_particle_number", "set_object_coordinate", "set_object_export", "connect", "initialize", "disconnect", "set_animation_image_capture", "set_animation_interpolation", "get_animation_key_frame", "delete_animation_key_frame", "delete_animation_all_key_frames", "play_animation", "save_animation_key_frames", "load_animation_key_frames"]
 
    [mcp_servers.pbvr.env]
    PBVR_CTRL_DIR = "/Users/your-user/path/to/CS-IS-PBVR/Client/MCP/ctrl"

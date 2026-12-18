@@ -173,6 +173,7 @@ private:
     static const QHash<QString, MCPCommandHandler>& mcpCommandHandlers();
     void handleMCPCommand( const QString& requestId, const QString& command, const QJsonObject& arguments );
     MCPCommandResult handleMCPGetState( const QString&, const QJsonObject& );
+    MCPCommandResult handleMCPGetCapabilities( const QString&, const QJsonObject& );
     MCPCommandResult handleMCPSetGlyphParameter( const QString& requestId, const QJsonObject& arguments );
     MCPCommandResult checkMCPGlyphRefresh() const;
     QVariantMap mcpGlyphResult( bool changed, int timeStep ) const;
@@ -250,6 +251,10 @@ private:
     QString m_mcp_play_back_control_request_id;
     QString m_mcp_play_back_control_button;
     QTimer m_mcp_play_back_control_timer;
+    quint64 m_frame_id = 0;
+    bool m_frame_pending = false;
+    QVariantMap m_pending_frame_data;
+    QVariantMap m_displayed_frame_data;
     QTimer m_mcp_glyph_timer;
     QString m_mcp_glyph_request_id;
     QVariant m_mcp_glyph_applied;

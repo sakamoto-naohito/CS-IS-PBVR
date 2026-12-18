@@ -56,6 +56,12 @@ public:
     QVariantList mcpObjects() const;
     // 元の座標範囲を受信済みの、唯一の CS ボリュームを取得する。
     std::optional<ObjectInfoExtractor::ObjectInfo> particleEstimateVolume() const;
+    // データ要求の発行通知中に、その要求時点の送信済み設定版を記録する。
+    void setParticleRequestRevision( quint64 revision ) { m_cs_request_revision = revision; }
+    // 直近の取り込み完了通知に対応する要求 ID と、要求時点の設定版を返す。
+    QVariantMap completedParticleRequest() const;
+    // シーンに登録され、描画対象となっている CS 粒子の識別情報を返す。
+    QVariantMap displayedParticleData() const;
     // Particle Limit の Apply がサーバの確定応答を待っているかを返す。
     bool isParticleLimitUpdatePending() const { return !m_mcp_particle_limit_request_id.isEmpty(); }
     enum class ObjectLoadResult
@@ -159,6 +165,8 @@ private:
     QString m_cs_requested_volume;
     quint64 m_cs_request_serial = 0;
     quint64 m_cs_received_serial = 0;
+    quint64 m_cs_request_revision = 0;
+    QVariantMap m_cs_particle_source;
     bool m_cs_previous_data_known = false;
     bool m_cs_request_forces_replacement = false;
 

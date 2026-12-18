@@ -86,8 +86,10 @@ void TransferFunctionEditor::reset()
     m_particle_histogram_requests.clear();
     m_particle_histograms = {};
     m_particle_histogram_reply = {};
+    m_particle_histogram_candidate = {};
     m_particle_histogram_requested = 0;
     m_particle_histogram_received = 0;
+    m_particle_histogram_regenerated = false;
 }
 
 // 初回導通のヒストグラムを開始ステップの集計として登録する。
@@ -97,10 +99,14 @@ void TransferFunctionEditor::setInitialParticleHistograms(
     const auto synthesis = payload.value( QString::fromUtf8( Protocol::Key::OpacitySynthesizer ) );
     m_particle_estimate_settings_available = !uuid.isEmpty() && m_has_last_sent && synthesis.isString() &&
         payload.value( QString::fromUtf8( Protocol::Key::Data ) ).isArray();
-    m_particle_histograms = { uuid, timeStep, 0, readParticleHistograms( payload, {} ),
-                              payload.value( QString::fromUtf8( Protocol::Key::Data ) ).toArray(), m_statistics_revisions };
+    const auto data = payload.value( QString::fromUtf8( Protocol::Key::Data ) );
+    m_particle_histograms = {};
+    if( m_has_last_sent && !uuid.isEmpty() && data.isArray() )
+        m_particle_histograms = { uuid, timeStep, 0, readParticleHistograms( payload, {} ),
+                                  data.toArray(), m_statistics_revisions, sentRevision() };
     m_particle_histogram_requests.clear();
     m_particle_histogram_reply = {};
+    m_particle_histogram_candidate = {};
     m_particle_histogram_requested = 0;
     m_particle_histogram_received = 0;
     m_particle_histogram_regenerated = false;
@@ -111,7 +117,8 @@ void TransferFunctionEditor::recordParticleHistogramRequest(
     quint64 serial, int timeStep, const QString& uuid, const QString& requestId )
 {
     if( !m_particle_estimate_settings_available ) return;
-    ParticleHistogramRequest request{ uuid, requestId, timeStep, serial, {}, m_statistics_revisions };
+    ParticleHistogramRequest request{ uuid, requestId, timeStep, serial, {}, m_statistics_revisions, sentRevision() };
+    request.followsPendingReply = !m_particle_histogram_requests.empty();
     for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
         request.variables.push_back( m_last_sent_tf.at( i ).opacity.variable );
     m_particle_histogram_requests.push_back( std::move( request ) );
@@ -124,7 +131,17 @@ void TransferFunctionEditor::rejectParticleHistogramRequest( const QString& requ
     if( requestId.isEmpty() ) return;
     const auto request = std::find_if( m_particle_histogram_requests.begin(), m_particle_histogram_requests.end(),
         [&]( const ParticleHistogramRequest& pending ) { return pending.requestId == requestId; } );
-    if( request != m_particle_histogram_requests.end() ) m_particle_histogram_requests.erase( request );
+    if( request == m_particle_histogram_requests.end() ) return;
+    if( request->followsPendingReply )
+    {
+        // 先行応答が欠落していると、拒否通知の前に届いた統計の帰属を確定できない。
+        m_particle_estimate_settings_available = false;
+        m_particle_histogram_requests.clear();
+        m_particle_histogram_reply = {};
+        m_particle_histogram_candidate = {};
+        return;
+    }
+    m_particle_histogram_requests.erase( request );
 }
 
 // 順序が保証される同じテキストソケット上のヒストグラムの応答を、最古の未受信要求に紐付ける。
@@ -136,7 +153,10 @@ void TransferFunctionEditor::recordParticleHistogramReply( const QJsonObject& pa
     m_particle_histogram_reply = { request.uuid, request.timeStep, request.serial,
                                    readParticleHistograms( payload, request.variables ),
                                    payload.value( QString::fromUtf8( Protocol::Key::Data ) ).toArray(),
-                                   std::move( request.revisions ) };
+                                   std::move( request.revisions ), request.sentRevision };
+    if( request.regenerated && request.serial > m_particle_histograms.serial &&
+        request.serial > m_particle_histogram_candidate.serial )
+        m_particle_histogram_candidate = m_particle_histogram_reply;
     confirmParticleHistograms();
 }
 
@@ -145,15 +165,29 @@ void TransferFunctionEditor::confirmParticleHistogramData( quint64 serial, bool 
 {
     m_particle_histogram_received = serial;
     m_particle_histogram_regenerated = regenerated;
+    if( regenerated )
+    {
+        const auto request = std::find_if( m_particle_histogram_requests.begin(), m_particle_histogram_requests.end(),
+            [serial]( const ParticleHistogramRequest& pending ) { return pending.serial == serial; } );
+        if( request != m_particle_histogram_requests.end() ) request->regenerated = true;
+    }
     confirmParticleHistograms();
 }
 
 // キャッシュ済み粒子の応答では、すでに確定した集計条件を保持する。
 void TransferFunctionEditor::confirmParticleHistograms()
 {
-    if( m_particle_histogram_regenerated && m_particle_histogram_received != 0 &&
-        m_particle_histogram_received == m_particle_histogram_reply.serial )
-        m_particle_histograms = m_particle_histogram_reply;
+    if( m_particle_histogram_regenerated && m_particle_histogram_received == m_particle_histogram_reply.serial &&
+        m_particle_histogram_received > m_particle_histograms.serial &&
+        m_particle_histogram_received > m_particle_histogram_candidate.serial )
+        m_particle_histogram_candidate = m_particle_histogram_reply;
+
+    // テキストが揃うまでは先行応答の欠落を判別できず、FIFO の対応は暫定扱いとする。
+    if( m_particle_histogram_requests.empty() && m_particle_histogram_candidate.serial > m_particle_histograms.serial )
+    {
+        m_particle_histograms = std::move( m_particle_histogram_candidate );
+        m_particle_histogram_candidate = {};
+    }
 }
 
 // 不透明度関数ごとに、集計時の変数式、値域モード、ビン値域、ヒストグラムを読み取る。
@@ -733,6 +767,9 @@ TransferFunctionEditor::McpApplyResult TransferFunctionEditor::applyColorMap(
 // 送信済みの設定を更新し、変数または有効な集計範囲が変わった関数の統計を無効にする。
 void TransferFunctionEditor::updateSentSettings( const TransferFunction& settings )
 {
+    bool changed = !m_has_last_sent || settings.count() != m_last_sent_tf.count() ||
+        settings.colorSynthesizer() != m_last_sent_tf.colorSynthesizer() ||
+        settings.opacitySynthesizer() != m_last_sent_tf.opacitySynthesizer();
     m_statistics_revisions.resize( settings.count() );
     for( std::size_t i = 0; i < settings.count(); ++i )
     {
@@ -747,7 +784,18 @@ void TransferFunctionEditor::updateSentSettings( const TransferFunction& setting
         const auto* previous = m_has_last_sent && i < m_last_sent_tf.count() ? &m_last_sent_tf.at( i ) : nullptr;
         updateRevision( settings.at( i ).color, previous ? &previous->color : nullptr, m_statistics_revisions[i][0] );
         updateRevision( settings.at( i ).opacity, previous ? &previous->opacity : nullptr, m_statistics_revisions[i][1] );
+        if( !changed )
+        {
+            const auto sameSettings = []( const auto& channel, const auto& prior )
+            {
+                return channel.variable == prior.variable && channel.rangeMode == prior.rangeMode &&
+                       channel.userDefinedMinMax == prior.userDefinedMinMax && channel.map == prior.map;
+            };
+            changed = !sameSettings( settings.at( i ).color, previous->color ) ||
+                      !sameSettings( settings.at( i ).opacity, previous->opacity );
+        }
     }
+    if( changed ) ++m_sent_revision;
     m_last_sent_tf = settings;
     m_has_last_sent = true;
 }
@@ -759,7 +807,8 @@ QVariant TransferFunctionEditor::sentSettings( bool includeMaps, bool includeHis
     const auto key = []( std::string_view name ) { return QString::fromUtf8( name ); };
     if( !m_has_last_sent ) return {};
     const auto& statistics = m_particle_histograms;
-    const bool matchingStep = !uuid.isEmpty() && statistics.uuid == uuid && statistics.timeStep == timeStep;
+    const bool matchingVolume = !uuid.isEmpty() && statistics.uuid == uuid;
+    const bool matchingStep = matchingVolume && statistics.timeStep == timeStep;
     QVariantList functions;
     for( std::size_t i = 0; i < m_last_sent_tf.count(); ++i )
     {
@@ -829,7 +878,19 @@ QVariant TransferFunctionEditor::sentSettings( bool includeMaps, bool includeHis
             { key( McpTransferFunctionOpacity ), opacity }
         } );
     }
+    QVariant statisticsSource;
+    if( matchingVolume && !statistics.data.isEmpty() && statistics.sentRevision != 0 )
+    {
+        statisticsSource = QVariantMap{
+            { key( McpDataRequestId ), statistics.serial ? QVariant::fromValue( statistics.serial ) : QVariant{} },
+            { key( McpSentRevision ), QVariant::fromValue( statistics.sentRevision ) },
+            { key( TimeStep ), statistics.timeStep },
+            { key( McpVolumeUuid ), statistics.uuid }
+        };
+    }
     return QVariantMap{
+        { key( McpSentRevision ), QVariant::fromValue( sentRevision() ) },
+        { key( McpStatisticsSource ), statisticsSource },
         { key( McpTransferFunctionCount ), static_cast<int>( m_last_sent_tf.count() ) },
         { key( McpColorFunctionSynthesizer ), QString::fromStdString( m_last_sent_tf.colorSynthesizer() ) },
         { key( McpOpacityFunctionSynthesizer ), QString::fromStdString( m_last_sent_tf.opacitySynthesizer() ) },

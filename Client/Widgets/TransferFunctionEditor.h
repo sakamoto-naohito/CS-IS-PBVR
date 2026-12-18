@@ -87,6 +87,8 @@ public:
     McpApplyResult applySynthesizer( RangeTarget target, const QString& expression, QString& sentExpression );
     McpApplyResult applyColorMap( int index, const QVector<QColor>& colors, QVector<QColor>& sentColors );
     QVariant sentSettings( bool includeMaps, bool includeHistograms, const QString& uuid, int timeStep ) const;
+    // 現在の送信済み設定版を返す。設定が確定していなければ 0 を返す。
+    quint64 sentRevision() const { return m_has_last_sent ? m_sent_revision : 0; }
 
     // サーバから届いたデータの成分数（変数の式に書ける q1〜qN の N）を保持する。
     void onUpdateNumberOfVector( const int numberOfVector );
@@ -139,6 +141,7 @@ private:
 
     TransferFunction m_last_sent_tf;
     bool m_has_last_sent = false;
+    quint64 m_sent_revision = 0;
     TransferFunction m_legend_transfer_function;
     bool m_has_legend_transfer_function = false;
     int m_number_of_variables = 0; // データの成分数。サーバから届くまでは 0
@@ -168,6 +171,7 @@ private:
         std::vector<ParticleHistogram> functions;
         QJsonArray data;
         StatisticsRevisions revisions;
+        quint64 sentRevision = 0;
     };
     struct ParticleHistogramRequest
     {
@@ -177,11 +181,15 @@ private:
         quint64 serial;
         std::vector<std::string> variables;
         StatisticsRevisions revisions;
+        quint64 sentRevision = 0;
+        bool regenerated = false;
+        bool followsPendingReply = false;
     };
     bool m_particle_estimate_settings_available = false;
     std::deque<ParticleHistogramRequest> m_particle_histogram_requests;
     ParticleHistograms m_particle_histograms;
     ParticleHistograms m_particle_histogram_reply;
+    ParticleHistograms m_particle_histogram_candidate;
     quint64 m_particle_histogram_requested = 0;
     quint64 m_particle_histogram_received = 0;
     bool m_particle_histogram_regenerated = false;

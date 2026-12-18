@@ -995,7 +995,8 @@ Communication::SamplingType Communication::selectedSamplingType() const
 void Communication::initializeFromMCP( const QString& requestId, std::optional<Viz::Mode> requestedMode,
                                        std::optional<SamplingType> requestedSamplingType,
                                        const QString& requestedVolumePath, const QString& requestedTransferFunctionPath,
-                                       const QString& camConnectivityPath, const QString& slacModePattern )
+                                       const QString& camConnectivityPath, const QString& slacModePattern,
+                                       std::optional<bool> useTransferFunctionFile )
 {
     if( !m_web_sockets->isConnected() || m_connection_timer.isActive() || m_disconnection_timer.isActive() )
     {
@@ -1028,6 +1029,13 @@ void Communication::initializeFromMCP( const QString& requestId, std::optional<V
     QString transferFunctionPath = requestedTransferFunctionPath.isEmpty() ?
         ui->transferFunctionFilePathLineEdit->text() : requestedTransferFunctionPath;
     if( transferFunctionPath.trimmed().isEmpty() ) transferFunctionPath.clear();
+    if( !useTransferFunctionFile.value_or( true ) ) transferFunctionPath.clear();
+    if( useTransferFunctionFile.value_or( false ) && transferFunctionPath.isEmpty() )
+    {
+        emit mcpInitializationFinished( requestId, {}, "invalid_arguments",
+            "Specify transfer_function_file_path or set the transfer function file path in the Communication panel." );
+        return;
+    }
 
     ui->remoteVizClientServerRadioButton->setChecked( mode == Viz::Mode::RemoteClientAndServer );
     ui->remoteVizInsituRadioButton->setChecked( mode == Viz::Mode::RemoteInSitu );

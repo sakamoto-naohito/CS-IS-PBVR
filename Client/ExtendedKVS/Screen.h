@@ -31,7 +31,14 @@ public:
     virtual void wheelEvent( kvs::WheelEvent* event ) override { Q_UNUSED( event ); }
     virtual void keyPressEvent( kvs::KeyEvent* event ) override;
 
+#if !defined( OPENXR_SCREEN ) && defined( KVS_QT_QOPENGL_ENABLED )
+    void paintEvent() override;
+#endif
+
 signals:
+#if !defined( OPENXR_SCREEN ) && defined( KVS_QT_QOPENGL_ENABLED )
+    void framePainting();
+#endif
     void updateTranslation();
     void addKeyFrameAdd( kvs::Xform xform ); // x
     void removeLastKeyFrame();               // d

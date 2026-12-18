@@ -13,6 +13,37 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
     """MCPツールを登録する。mcp は公開先、transport は共有のファイル通信経路。"""
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def get_capabilities() -> dict:
+        """
+        処理内容：Python MCP の登録ツール・入力引数と、実行中の PBVR クライアントの対応コマンド・機能を診断する。
+        LLM向け説明：PBVR サーバへの接続・初期化前にも使用できる。Codex の公開一覧は別途比較する。
+        完了条件(同期)：クライアントの応答または通信結果を Python 側の登録情報とともに返す。
+        R/W(副作用)：R
+        """
+        tools = {tool.name: tool.inputSchema for tool in await mcp.list_tools()}
+        result = {"mcp": {
+            "registered_tools": sorted(tools),
+            "get_state_arguments": sorted(tools["get_state"].get("properties", {})),
+            "initialize_arguments": sorted(tools["initialize"].get("properties", {})),
+        }}
+        try:
+            response = await transport.request("GetCapabilities")
+        except TimeoutError as error:
+            result["client"] = {"status": "timeout", "error": str(error)}
+        except (OSError, RuntimeError) as error:
+            result["client"] = {"status": "communication_error", "error": str(error)}
+        else:
+            client = {"protocol_version": response["version"], "session_id": response["session_id"]}
+            if response["ok"]:
+                client.update(response["result"], status="reachable")
+            else:
+                error = response["error"]
+                status = "unsupported_command" if error.get("code") == "unsupported_command" else "command_error"
+                client.update(status=status, error=error)
+            result["client"] = client
+        return result
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def get_state(
         include_maps: Annotated[bool, Field(strict=True, description="全伝達関数の色・不透明度マップを取得")] = False,
         include_histograms: Annotated[bool, Field(strict=True, description="全伝達関数の色・不透明度ヒストグラムを取得")] = False,
@@ -35,7 +66,7 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         result.connection の connected は両 WebSocket の接続状態、host と port は接続先、initialized は Client の初期化完了状態。
         initialization_pending が true の間は initialize を再実行しない。初期化前は接続済みでも visualization_mode が local の場合がある。
         result.connection.initialization は成功した要求の mode、sampling_type、volume_data_file_path、
-        transfer_function_file_path（未指定時は null）を返す。要求情報が不明なら initialization は null。初期化後の編集は反映しない。
+        transfer_function_file_path（ファイル不使用時は null）を返す。要求情報が不明なら initialization は null。初期化後の編集は反映しない。
         オブジェクトの登録状況は result.objects で確認する。
         result.play_back_control の play、reverse、keep_last、loop はボタンのチェック状態。切り替え前に確認する。
         data_request_pending はタイムステップのデータ要求中を示す。停止後も要求済みのデータが適用される場合がある。
@@ -52,6 +83,10 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         include_histograms=true で全関数の histogram を返す。各要素は加工前のビンの件数。
         オプションの既定値は false で、その場合は該当キーを省略する。現在の設定に対応する受信統計が確認できない場合、
         server_min、server_max、および要求された histogram は null。
+        sent_revision は送信済み設定全体の版。statistics_source は保持する統計の出所で、初期化由来の data_request_id は null。
+        displayed_frame.frame_id は最後に画面に提示された描画を識別する。カメラ操作でも更新される。
+        単一クライアントの CS 接続では data_request_id、sent_revision、time_step、volume_uuid を使って表示粒子と統計の出所を照合できる。
+        出所や対応が確認できない項目は null。統計の有効性は色・不透明度の各関数の集計条件で判定する。
         Particle Limit を変更した前後の粒子数は、同じタイムステップの読み込みが完了してから比較する。
         完了条件(同期)：要求に対応する成功応答を受け取り、応答に現時点で取得対象としている情報が含まれていること。
         R/W(副作用)：R

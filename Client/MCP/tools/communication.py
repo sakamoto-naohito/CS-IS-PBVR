@@ -141,6 +141,10 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
             str,
             Field(strict=True, min_length=1, description="SLAC mesh file に対応するサーバ側の mode file または連番パターン"),
         ] | None = None,
+        use_transfer_function_file: Annotated[
+            bool,
+            Field(strict=True, description="false はファイル不使用、true はパス必須、省略・null は従来のパス解決"),
+        ] | None = None,
     ) -> InitializeResult:
         """
         処理内容：接続済みの PBVR サーバで初回導通を行う。
@@ -150,8 +154,9 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         mode を省略して画面が Local Viz または未選択なら CS（Remote Viz (Client & Server)）を使用する。sampling_type を省略して画面が未選択なら Uniform を使用する。
         volume_data_file_path を省略して画面も空欄の場合は、パスを指定するか画面で設定するようユーザーに案内する。IS は粒子をシミュレーション出力から取得し、ボリュームパスを登録情報に使う。
         transfer_function_file_path は、ユーザーが伝達関数ファイルを指定した場合、または指定されたデータセットの定義に伝達関数ファイルが含まれる場合に指定する。
-        それ以外は引数を省略し、Communication 画面の Transfer Function File Path を空欄にして、モードに応じた既定の伝達関数を使う。
-        引数の省略時は画面の値が使われるため、前回のパスが残っている場合は初期化前に欄を空にする。
+        SPX などファイルを使用しない場合は use_transfer_function_file=false を指定し、パスを省略する。Communication の欄も空になる。
+        true でパスを省略した場合は画面のパスを使い、空欄なら invalid_arguments。省略・null の場合は明示したパス、なければ画面の設定を使用する。
+        false とパスの併用は invalid_arguments。新しい引数を使うには get_capabilities の use_transfer_function_file 対応を確認する。
         同じ接続で初回導通済みの場合はエラーを返す。
         ファイル形式拡張対応サーバの CS モードでは、CAM は volume_data_file_path に main.nc または main_*.nc、cam_connectivity_file_path に connectivity.nc を指定する。
         SLAC は volume_data_file_path に mesh.nc、slac_mode_file_pattern に mode.nc または mode_*.nc を指定する。* はファイル名の数字列に一致する。
@@ -161,11 +166,23 @@ def register_tools(mcp: FastMCP, transport: FileTransport) -> None:
         完了条件(同期)：要求に対応する成功応答を受け取り、Object Editor に今回の Server Point Object が登録されていることと、その UUID を返す。
         R/W(副作用)：W
         """
+        if use_transfer_function_file is False and transfer_function_file_path is not None:
+            raise ValueError("invalid_arguments: Omit transfer_function_file_path when use_transfer_function_file is false.")
+        if transfer_function_file_path is not None and not transfer_function_file_path.strip():
+            raise ValueError("invalid_arguments: Specify a non-empty transfer_function_file_path or omit it.")
+        if use_transfer_function_file is not None:
+            capabilities = await transport.request("GetCapabilities")
+            if not capabilities["ok"] and capabilities["error"].get("code") != "unsupported_command":
+                error = capabilities["error"]
+                raise RuntimeError(f"{error['code']}: {error['message']}")
+            if not capabilities["ok"] or capabilities["result"].get("features", {}).get("use_transfer_function_file") is not True:
+                raise RuntimeError("unsupported_feature: This PBVR client does not advertise use_transfer_function_file.")
         arguments = {
             "VizMode": mode,
             "SamplingType": sampling_type,
             "VolumeDataFilePath": volume_data_file_path,
             "TransferFunctionFilePath": transfer_function_file_path,
+            "UseTransferFunctionFile": use_transfer_function_file,
             "CamConnectivityFilePath": cam_connectivity_file_path,
             "SlacModeFilePattern": slac_mode_file_pattern,
         }

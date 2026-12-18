@@ -55,7 +55,8 @@ public:
     void initializeFromMCP( const QString& requestId, std::optional<Viz::Mode> requestedMode,
                             std::optional<SamplingType> requestedSamplingType,
                             const QString& requestedVolumePath, const QString& requestedTransferFunctionPath,
-                            const QString& camConnectivityPath = {}, const QString& slacModePattern = {} );
+                            const QString& camConnectivityPath = {}, const QString& slacModePattern = {},
+                            std::optional<bool> useTransferFunctionFile = std::nullopt );
     void transferOperator( int targetID, const QString& requestId = {} );
     bool sendChat( const QString& text, const QString& requestId = {} );
     void shareView( const QString& requestId = {} );
